@@ -64,6 +64,7 @@ from backend.services.playback_history import (
     refresh_playback_history,
 )
 from backend.services.plex import PlexService
+from backend.services.silo import SiloService
 from backend.services.watch_identity import refresh_watch_user_aliases
 from backend.user_types import MEDIA_SERVERS, MediaServerType
 
@@ -430,13 +431,15 @@ async def _mark_service_config_synced(service_config_id: int) -> None:
 
 async def _get_media_service_instance(
     config: ServiceConfig,
-) -> JellyfinService | EmbyService | PlexService | None:
+) -> JellyfinService | EmbyService | PlexService | SiloService | None:
     """Return the initialized media service client for a specific ServiceConfig row."""
     service_instance = service_manager.get_media_server(config.service_type, config.id)
     if not service_instance:
         LOG.error(f"Service {config.service_type} (config {config.id}) not initialized")
         return None
-    if not isinstance(service_instance, (JellyfinService, EmbyService, PlexService)):
+    if not isinstance(
+        service_instance, (JellyfinService, EmbyService, PlexService, SiloService)
+    ):
         LOG.error(f"Service {config.service_type} is not a media server")
         return None
     return service_instance
@@ -566,6 +569,7 @@ def _episode_item_id(episode: AggregatedEpisodeData, service: Service) -> str | 
         Service.PLEX: episode.plex_rating_key,
         Service.JELLYFIN: episode.jellyfin_episode_id,
         Service.EMBY: episode.emby_episode_id,
+        Service.SILO: episode.silo_episode_id,
     }.get(service)
 
 
@@ -946,7 +950,7 @@ async def _sync_seasons(
                     s.jellyfin_season_id = sd.service_season_id
                 elif service_type is Service.EMBY:
                     s.emby_season_id = sd.service_season_id
-                else:
+                elif service_type is Service.PLEX:
                     s.plex_season_rating_key = sd.service_season_id
         else:
             jellyfin_id = None
@@ -957,7 +961,7 @@ async def _sync_seasons(
                     jellyfin_id = sd.service_season_id
                 elif service_type is Service.EMBY:
                     emby_id = sd.service_season_id
-                else:
+                elif service_type is Service.PLEX:
                     plex_key = sd.service_season_id
             new_season = Season(
                 series_id=series_id,
@@ -1250,6 +1254,8 @@ async def _upsert_episodes(
                     e.jellyfin_episode_id = ep.jellyfin_episode_id
                 elif service_type is Service.EMBY and ep.emby_episode_id:
                     e.emby_episode_id = ep.emby_episode_id
+                elif service_type is Service.SILO and ep.silo_episode_id:
+                    e.silo_episode_id = ep.silo_episode_id
         else:
             new_ep = Episode(
                 season_id=season_id,
@@ -1263,6 +1269,7 @@ async def _upsert_episodes(
                 plex_rating_key=ep.plex_rating_key if backfill_ids else None,
                 jellyfin_episode_id=ep.jellyfin_episode_id if backfill_ids else None,
                 emby_episode_id=ep.emby_episode_id if backfill_ids else None,
+                silo_episode_id=ep.silo_episode_id if backfill_ids else None,
                 media_server_user_rating=ep.media_server_user_rating,
                 runtime=ep.runtime_seconds,
             )

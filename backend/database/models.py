@@ -1706,6 +1706,7 @@ class Episode(Base):
     plex_rating_key: Mapped[str | None] = mapped_column(String(100), default=None)
     jellyfin_episode_id: Mapped[str | None] = mapped_column(String(100), default=None)
     emby_episode_id: Mapped[str | None] = mapped_column(String(100), default=None)
+    silo_episode_id: Mapped[str | None] = mapped_column(String(100), default=None)
 
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), onupdate=func.now(), init=False

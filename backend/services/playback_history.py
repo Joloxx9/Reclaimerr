@@ -54,12 +54,14 @@ from backend.services.media_identity import (
     supplemental_episode_join,
 )
 from backend.services.playback_selection import (
+    NATIVE_HISTORY_SERVICES,
     ActivePlaybackSources,
     load_history_sources,
     resolve_history_sources,
     tautulli_server_id,
 )
 from backend.services.plex import PlexService, normalize_plex_history_guid
+from backend.services.silo import SiloService
 from backend.services.tautulli import TautulliClient
 from backend.services.tracearr import TracearrClient
 
@@ -1267,6 +1269,7 @@ async def _identity_maps(
             Service.PLEX: Episode.plex_rating_key,
             Service.JELLYFIN: Episode.jellyfin_episode_id,
             Service.EMBY: Episode.emby_episode_id,
+            Service.SILO: Episode.silo_episode_id,
         }.get(service)
         if unattributed
         or ownership.owns_service_id_columns(service, cast(int, config_id))
@@ -1722,9 +1725,11 @@ async def _refresh_reporting_config(
 ) -> PlaybackProviderStatus:
     """Refresh one Jellyfin or Emby playback source."""
 
-    service_cls = (
-        JellyfinService if config.service_type == Service.JELLYFIN else EmbyService
-    )
+    service_cls = {
+        Service.JELLYFIN: JellyfinService,
+        Service.EMBY: EmbyService,
+        Service.SILO: SiloService,
+    }[config.service_type]
     client = None
     try:
         try:
@@ -2391,6 +2396,7 @@ async def _refresh_playback_history_once(
                             [
                                 Service.JELLYFIN,
                                 Service.EMBY,
+                                Service.SILO,
                                 Service.TAUTULLI,
                                 Service.TRACEARR,
                             ]
@@ -2407,7 +2413,12 @@ async def _refresh_playback_history_once(
                     select(ServiceConfig).where(
                         ServiceConfig.enabled.is_(True),
                         ServiceConfig.service_type.in_(
-                            [Service.PLEX, Service.JELLYFIN, Service.EMBY]
+                            [
+                                Service.PLEX,
+                                Service.JELLYFIN,
+                                Service.EMBY,
+                                Service.SILO,
+                            ]
                         ),
                     )
                 )
@@ -2457,7 +2468,7 @@ async def _refresh_playback_history_once(
             if recent_status is not None:
                 statuses.append(recent_status)
                 continue
-        if config.service_type in {Service.JELLYFIN, Service.EMBY}:
+        if config.service_type in NATIVE_HISTORY_SERVICES:
             statuses.append(
                 await _refresh_reporting_config(
                     config,
@@ -2819,7 +2830,7 @@ async def _load_native_playback_statuses(
             await db.execute(
                 select(ServiceConfig).where(
                     ServiceConfig.enabled.is_(True),
-                    ServiceConfig.service_type.in_({Service.JELLYFIN, Service.EMBY}),
+                    ServiceConfig.service_type.in_(NATIVE_HISTORY_SERVICES),
                 )
             )
         )
@@ -3408,6 +3419,7 @@ async def load_playback_rule_snapshot(
                 Episode.plex_rating_key,
                 Episode.jellyfin_episode_id,
                 Episode.emby_episode_id,
+                Episode.silo_episode_id,
                 Episode.view_count,
                 Episode.last_viewed_at,
             )
@@ -3419,7 +3431,7 @@ async def load_playback_rule_snapshot(
     server_watched_targets.update(
         ("episode", row[0])
         for row in episode_identity_rows
-        if (row[4] or 0) > 0 or row[5] is not None
+        if (row[5] or 0) > 0 or row[6] is not None
     )
     target_services["episode"] = {
         episode_id: {
@@ -3428,10 +3440,13 @@ async def load_playback_rule_snapshot(
                 (Service.PLEX, plex_id),
                 (Service.JELLYFIN, jellyfin_id),
                 (Service.EMBY, emby_id),
+                (Service.SILO, silo_id),
             )
             if identity
         }
-        for episode_id, plex_id, jellyfin_id, emby_id, _, _ in episode_identity_rows
+        for episode_id, plex_id, jellyfin_id, emby_id, silo_id, _, _ in (
+            episode_identity_rows
+        )
     }
 
     supplemental_rows = (
@@ -3655,7 +3670,7 @@ async def load_playback_rule_snapshot(
                         source_unknown = True
                     continue
 
-                if service not in {Service.JELLYFIN, Service.EMBY}:
+                if service not in NATIVE_HISTORY_SERVICES:
                     continue
                 statuses = native_statuses_by_service.get(service, [])
                 if not any(status.available for status in statuses):

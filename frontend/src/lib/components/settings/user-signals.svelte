@@ -964,6 +964,7 @@
                     Jellyfin
                   </Select.Item>
                   <Select.Item value="emby" label="Emby">Emby</Select.Item>
+                  <Select.Item value="silo" label="Silo">Silo</Select.Item>
                 </Select.Content>
               </Select.Root>
             </div>

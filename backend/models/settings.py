@@ -117,7 +117,7 @@ class ServiceConfigUpdate(BaseModel):
             allowed = {"automatic", "tracearr"}
             if self.service_type == Service.PLEX:
                 allowed.add("tautulli")
-            elif self.service_type in {Service.JELLYFIN, Service.EMBY}:
+            elif self.service_type in {Service.JELLYFIN, Service.EMBY, Service.SILO}:
                 allowed.add("playback_reporting")
             if (
                 self.service_type not in MEDIA_SERVERS

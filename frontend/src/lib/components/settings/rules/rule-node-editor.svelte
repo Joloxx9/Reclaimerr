@@ -611,6 +611,13 @@
       defaultOperator: "contains_any",
     },
     {
+      value: "silo.genres",
+      label: "Silo genres",
+      kind: "text",
+      operators: multiValueTextOperators,
+      defaultOperator: "contains_any",
+    },
+    {
       value: "tmdb.original_language",
       label: "TMDB original language",
       kind: "text",
@@ -1302,6 +1309,7 @@
     "plex.genres",
     "jellyfin.genres",
     "emby.genres",
+    "silo.genres",
   ];
 
   const SCOPE_FIELD_VALUES: Record<RuleTargetScope, Set<string>> = {
@@ -1707,6 +1715,8 @@
         return "Jellyfin";
       case "emby":
         return "Emby";
+      case "silo":
+        return "Silo";
       case "imdb":
         return "IMDb";
       case "tvdb":
@@ -1809,9 +1819,12 @@
     fields.find((f) => f.value === value)?.label ?? value;
   const providerGenreService = (
     fieldValue: string,
-  ): "plex" | "jellyfin" | "emby" | undefined => {
+  ): "plex" | "jellyfin" | "emby" | "silo" | undefined => {
     const prefix = fieldValue.split(".")[0];
-    return prefix === "plex" || prefix === "jellyfin" || prefix === "emby"
+    return prefix === "plex" ||
+      prefix === "jellyfin" ||
+      prefix === "emby" ||
+      prefix === "silo"
       ? prefix
       : undefined;
   };

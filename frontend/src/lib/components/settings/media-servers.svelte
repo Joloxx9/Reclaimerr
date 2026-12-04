@@ -6,6 +6,7 @@
   import JellyfinSVG from "$lib/components/svgs/jellyfin-svg.svelte";
   import EmbySVG from "$lib/components/svgs/emby-svg.svelte";
   import PlexSVG from "$lib/components/svgs/plex-svg.svelte";
+  import SiloSVG from "$lib/components/svgs/silo-svg.svelte";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
   import X from "@lucide/svelte/icons/x";
   import AlertTriangle from "@lucide/svelte/icons/triangle-alert";
@@ -63,18 +64,21 @@
     jellyfin: JellyfinSVG,
     emby: EmbySVG,
     plex: PlexSVG,
+    silo: SiloSVG,
   };
 
   const SERVER_LABELS: Record<ServerKey, string> = {
     jellyfin: "Jellyfin",
     emby: "Emby",
     plex: "Plex",
+    silo: "Silo",
   };
 
   const SERVER_URL_PLACEHOLDERS: Record<ServerKey, string> = {
     jellyfin: "e.g. http://localhost:8096",
     emby: "e.g. http://localhost:8096",
     plex: "e.g. http://localhost:32400",
+    silo: "e.g. http://localhost:8080",
   };
 
   const apiKeyLabelFor = (serverKey: ServerKey): string =>

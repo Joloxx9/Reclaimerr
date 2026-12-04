@@ -148,6 +148,7 @@ class AggregatedEpisodeData:
     plex_rating_key: str | None = None
     jellyfin_episode_id: str | None = None
     emby_episode_id: str | None = None
+    silo_episode_id: str | None = None
     media_server_user_rating: float | None = None
     # file runtime in whole seconds, from the media server's item metadata
     runtime_seconds: int | None = None

@@ -20,6 +20,7 @@ from backend.enums import MediaType, Service
 from backend.services.emby import EmbyService
 from backend.services.jellyfin import JellyfinService
 from backend.services.plex import PlexService
+from backend.services.silo import SiloService
 from backend.user_types import MEDIA_SERVERS
 
 _PLEX_WATCHLIST_ENDPOINT = (
@@ -110,7 +111,8 @@ class MediaFavoritesSnapshotCache:
                     supported_emby_or_jellyfin = [
                         cfg
                         for cfg in servers
-                        if cfg.service_type in {Service.EMBY, Service.JELLYFIN}
+                        if cfg.service_type
+                        in {Service.EMBY, Service.JELLYFIN, Service.SILO}
                     ]
                     supported_plex = [
                         cfg for cfg in servers if cfg.service_type is Service.PLEX
@@ -123,7 +125,7 @@ class MediaFavoritesSnapshotCache:
                         self._last_error = None
                         return True, None
 
-                    APPROVED_CLIENTS = (EmbyService, JellyfinService)
+                    APPROVED_CLIENTS = (EmbyService, JellyfinService, SiloService)
                     refreshed_sources = 0
                     for config in supported_emby_or_jellyfin:
                         client = self._build_media_service_from_config(config)
@@ -240,13 +242,14 @@ class MediaFavoritesSnapshotCache:
                 supported = [
                     cfg
                     for cfg in servers
-                    if cfg.service_type in {Service.EMBY, Service.JELLYFIN}
+                    if cfg.service_type
+                    in {Service.EMBY, Service.JELLYFIN, Service.SILO}
                 ]
 
             for config in supported:
                 client = self._build_media_service_from_config(config)
                 if client is None or not isinstance(
-                    client, (EmbyService, JellyfinService)
+                    client, (EmbyService, JellyfinService, SiloService)
                 ):
                     continue
                 try:
@@ -705,7 +708,7 @@ class MediaFavoritesSnapshotCache:
     @staticmethod
     def _build_media_service_from_config(
         config: ServiceConfig,
-    ) -> JellyfinService | EmbyService | PlexService | None:
+    ) -> JellyfinService | EmbyService | PlexService | SiloService | None:
         if not config.base_url or not config.api_key:
             return None
         api_key = config.api_key
@@ -721,6 +724,8 @@ class MediaFavoritesSnapshotCache:
             return JellyfinService(api_key=api_key, base_url=config.base_url)
         if config.service_type is Service.EMBY:
             return EmbyService(api_key=api_key, base_url=config.base_url)
+        if config.service_type is Service.SILO:
+            return SiloService(api_key=api_key, base_url=config.base_url)
         return None
 
     @staticmethod

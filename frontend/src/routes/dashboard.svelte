@@ -187,7 +187,8 @@
   const shouldShowServiceSync = (serviceType: string) =>
     serviceType === "emby" ||
     serviceType === "plex" ||
-    serviceType === "jellyfin";
+    serviceType === "jellyfin" ||
+    serviceType === "silo";
 
   // fetch dashboard stats from API
   const fetchStats = async (showLoading = true) => {

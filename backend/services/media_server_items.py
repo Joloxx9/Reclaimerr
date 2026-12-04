@@ -245,6 +245,7 @@ async def load_media_server_items(
                     Service.PLEX: episode.plex_rating_key,
                     Service.JELLYFIN: episode.jellyfin_episode_id,
                     Service.EMBY: episode.emby_episode_id,
+                    Service.SILO: episode.silo_episode_id,
                 }
                 for match in linked:
                     numbers = (match.signals or {}).get("episode_numbers") or []

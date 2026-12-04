@@ -135,6 +135,7 @@ MEDIA_SERVER_GENRE_FIELDS: dict[str, Service] = {
     "plex.genres": Service.PLEX,
     "jellyfin.genres": Service.JELLYFIN,
     "emby.genres": Service.EMBY,
+    "silo.genres": Service.SILO,
 }
 
 
@@ -171,6 +172,7 @@ FIELD_LABELS: dict[str, str] = {
     "plex.genres": "Plex genres",
     "jellyfin.genres": "Jellyfin genres",
     "emby.genres": "Emby genres",
+    "silo.genres": "Silo genres",
     "tmdb.original_language": "TMDB original language",
     "tmdb.origin_country": "TMDB origin country",
     "tmdb.runtime_minutes": "TMDB runtime (minutes)",

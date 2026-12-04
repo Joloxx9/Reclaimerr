@@ -13,7 +13,7 @@
   interface Props {
     open?: boolean;
     mediaType: MediaType;
-    service?: "plex" | "jellyfin" | "emby";
+    service?: "plex" | "jellyfin" | "emby" | "silo";
     initialSelectedNames?: string[];
     onApply: (names: string[]) => void;
   }

@@ -249,17 +249,25 @@
           class="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
         >
           <option value="automatic">Automatic</option>
-          <option value="tracearr">Tracearr</option>
+          {#if serverKey !== "silo"}
+            <option value="tracearr">Tracearr</option>
+          {/if}
           {#if serverKey === "plex"}
             <option value="tautulli">Tautulli</option>
+          {:else if serverKey === "silo"}
+            <option value="playback_reporting">Silo playback history</option>
           {:else}
             <option value="playback_reporting">Playback Reporting</option>
           {/if}
         </select>
         <p class="text-xs text-muted-foreground">
-          Automatic prefers a configured Tracearr binding, otherwise
-          {serverKey === "plex" ? "Tautulli" : "Playback Reporting"}. A failed
-          or empty source never switches providers.
+          {#if serverKey === "silo"}
+            Silo records every play itself, so no plugin is needed.
+          {:else}
+            Automatic prefers a configured Tracearr binding, otherwise
+            {serverKey === "plex" ? "Tautulli" : "Playback Reporting"}. A failed
+            or empty source never switches providers.
+          {/if}
         </p>
         {#if existing?.config.historySource && historyProvider === (existing.config.extraSettings?.playback_history_provider ?? "automatic")}
           <p class="text-xs text-muted-foreground">

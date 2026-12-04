@@ -14,6 +14,7 @@ from backend.services.jellyfin import JellyfinService
 from backend.services.plex import PlexService
 from backend.services.radarr import RadarrClient
 from backend.services.seerr import SeerrClient
+from backend.services.silo import SiloService
 from backend.services.sonarr import SonarrClient
 from backend.services.tautulli import TautulliClient
 from backend.services.tracearr import TracearrClient
@@ -39,15 +40,17 @@ class ServiceManager:
 
     def __init__(self) -> None:
         """Initialize service manager with no active clients."""
-        self._main_media_server: JellyfinService | EmbyService | PlexService | None = (
-            None
-        )
+        self._main_media_server: (
+            JellyfinService | EmbyService | PlexService | SiloService | None
+        ) = None
         self._jellyfin: JellyfinService | None = None
         self._emby: EmbyService | None = None
         self._plex: PlexService | None = None
         self._jellyfin_clients: dict[int, JellyfinService] = {}
         self._emby_clients: dict[int, EmbyService] = {}
         self._plex_clients: dict[int, PlexService] = {}
+        self._silo: SiloService | None = None
+        self._silo_clients: dict[int, SiloService] = {}
         self._radarr: RadarrClient | None = None
         self._sonarr: SonarrClient | None = None
         self._radarr_clients: dict[int, RadarrClient] = {}
@@ -60,13 +63,15 @@ class ServiceManager:
         LOG.info("ServiceManager initialized")
 
     @property
-    def main_media_server(self) -> JellyfinService | EmbyService | PlexService | None:
+    def main_media_server(
+        self,
+    ) -> JellyfinService | EmbyService | PlexService | SiloService | None:
         """Get the main media server client (must be initialized first)."""
         return self._main_media_server
 
     @main_media_server.setter
     def main_media_server(
-        self, service: JellyfinService | EmbyService | PlexService
+        self, service: JellyfinService | EmbyService | PlexService | SiloService
     ) -> None:
         """Set the main media server client (must be initialized first)."""
         self._main_media_server = service
@@ -88,6 +93,8 @@ class ServiceManager:
             return Service.EMBY
         if isinstance(main, PlexService):
             return Service.PLEX
+        if isinstance(main, SiloService):
+            return Service.SILO
         # Fallback for objects that aren't real client subclasses (e.g. test
         # doubles): identity-match against each type's default client, same
         # mechanism the old call sites used directly.
@@ -97,6 +104,8 @@ class ServiceManager:
             return Service.EMBY
         if main is self._plex:
             return Service.PLEX
+        if main is self._silo:
+            return Service.SILO
         return None
 
     @property
@@ -114,9 +123,14 @@ class ServiceManager:
         """Get Plex service (must be initialized first)."""
         return self._plex
 
+    @property
+    def silo(self) -> SiloService | None:
+        """Get Silo service (must be initialized first)."""
+        return self._silo
+
     def get_media_server(
         self, service_type: Service, config_id: int | None = None
-    ) -> JellyfinService | EmbyService | PlexService | None:
+    ) -> JellyfinService | EmbyService | PlexService | SiloService | None:
         """Get a media server client by service type and config ID (must be
         initialized first). If config_id is None, return the type's default
         (last-initialized) client, matching `return_service`'s behavior."""
@@ -128,11 +142,13 @@ class ServiceManager:
             return self._emby_clients.get(config_id) if config_id else self._emby
         if service_type is Service.PLEX:
             return self._plex_clients.get(config_id) if config_id else self._plex
+        if service_type is Service.SILO:
+            return self._silo_clients.get(config_id) if config_id else self._silo
         return None
 
     def media_server_clients(
         self, service_type: Service
-    ) -> dict[int, JellyfinService | EmbyService | PlexService]:
+    ) -> dict[int, JellyfinService | EmbyService | PlexService | SiloService]:
         """Get all clients of a media server type as a dict of config_id to client."""
         if service_type is Service.JELLYFIN:
             return dict(self._jellyfin_clients)
@@ -140,21 +156,25 @@ class ServiceManager:
             return dict(self._emby_clients)
         if service_type is Service.PLEX:
             return dict(self._plex_clients)
+        if service_type is Service.SILO:
+            return dict(self._silo_clients)
         return {}
 
     def secondary_media_servers(
         self,
-    ) -> list[JellyfinService | EmbyService | PlexService]:
+    ) -> list[JellyfinService | EmbyService | PlexService | SiloService]:
         """Get every initialized media server client except the main one."""
         seen: set[int] = {id(self._main_media_server)}
-        clients: list[JellyfinService | EmbyService | PlexService] = []
+        clients: list[JellyfinService | EmbyService | PlexService | SiloService] = []
         for client in (
             *self._jellyfin_clients.values(),
             *self._emby_clients.values(),
             *self._plex_clients.values(),
+            *self._silo_clients.values(),
             self._jellyfin,
             self._emby,
             self._plex,
+            self._silo,
         ):
             if client is None or id(client) in seen:
                 continue
@@ -237,6 +257,7 @@ class ServiceManager:
             "jellyfin": self._jellyfin is not None,
             "emby": self._emby is not None,
             "plex": self._plex is not None,
+            "silo": self._silo is not None,
             "radarr": self.radarr is not None,
             "sonarr": self.sonarr is not None,
             "seerr": self.has_seerr,
@@ -255,6 +276,8 @@ class ServiceManager:
                 return await EmbyService.test_service(url, api_key), ""
             elif service_type is Service.PLEX:
                 return await PlexService.test_service(url, api_key), ""
+            elif service_type is Service.SILO:
+                return await SiloService.test_service(url, api_key), ""
             elif service_type is Service.RADARR:
                 return await RadarrClient.test_service(url, api_key), ""
             elif service_type is Service.SONARR:
@@ -294,6 +317,7 @@ class ServiceManager:
         JellyfinService
         | EmbyService
         | PlexService
+        | SiloService
         | RadarrClient
         | SonarrClient
         | SeerrClient
@@ -308,6 +332,8 @@ class ServiceManager:
             return self._emby
         elif service_type is Service.PLEX:
             return self._plex
+        elif service_type is Service.SILO:
+            return self._silo
         elif service_type is Service.RADARR:
             return self._radarr
         elif service_type is Service.SONARR:
@@ -400,6 +426,30 @@ class ServiceManager:
             return client
         except Exception as e:
             LOG.error(f"Failed to initialize Plex service: {e}")
+            return None
+
+    async def initialize_silo(
+        self,
+        base_url: str,
+        api_key: str,
+        is_main: bool,
+        config_id: int | None = None,
+    ) -> SiloService | None:
+        """Initialize Silo service with provided config."""
+        try:
+            client = SiloService(api_key=api_key, base_url=base_url)
+            health = await client.health()
+            if not health:
+                raise ValueError(_health_failure("Silo", base_url, health))
+            if config_id is not None:
+                self._silo_clients[config_id] = client
+            self._silo = client
+            LOG.info(f"Silo service initialized: {base_url}")
+            if is_main:
+                self._main_media_server = client
+            return client
+        except Exception as e:
+            LOG.error(f"Failed to initialize Silo service: {e}")
             return None
 
     async def initialize_radarr(
@@ -602,6 +652,33 @@ class ServiceManager:
         self._plex_clients = {}
         self._plex = None
 
+    async def clear_silo(self, config_id: int | None = None) -> None:
+        """Clear Silo service(s) (call before reinitializing).
+
+        If config_id is given, clear only that instance; otherwise clear all
+        Silo instances (mirrors clear_radarr/clear_sonarr)."""
+        if config_id is not None:
+            client = self._silo_clients.pop(config_id, None)
+            if self._main_media_server is client and client is not None:
+                self._main_media_server = None
+            if client and client.session:
+                await client.session.close()
+            if self._silo is client:
+                self._silo = next(iter(self._silo_clients.values()), None)
+            return
+
+        if isinstance(self._main_media_server, SiloService):
+            self._main_media_server = None
+        if self._silo and self._silo.session:
+            await self._silo.session.close()
+        for client in self._silo_clients.values():
+            if client is not self._silo and client.session:
+                await client.session.close()
+        if self._silo or self._silo_clients:
+            LOG.info("Silo service cleared")
+        self._silo_clients = {}
+        self._silo = None
+
     async def clear_radarr(self, config_id: int | None = None) -> None:
         """Clear Radarr services (call before reinitializing)."""
         if config_id is not None:
@@ -682,6 +759,7 @@ class ServiceManager:
         await self.clear_jellyfin()
         await self.clear_emby()
         await self.clear_plex()
+        await self.clear_silo()
         await self.clear_radarr()
         await self.clear_sonarr()
         await self.clear_seerr()

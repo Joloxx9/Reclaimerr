@@ -113,6 +113,7 @@ from backend.tasks.cleanup import (
     collect_rule_preview_matches_with_metadata,
     explain_requester_watch,
 )
+from backend.user_types import MEDIA_SERVERS
 
 router = APIRouter(prefix="/api", tags=["rules"])
 
@@ -1080,7 +1081,7 @@ async def get_genres(
 async def get_media_server_genres(
     _admin: Annotated[User, Depends(require_admin)],
     db: AsyncSession = Depends(get_db),
-    service: Literal["plex", "jellyfin", "emby"] = "plex",
+    service: Literal["plex", "jellyfin", "emby", "silo"] = "plex",
     media_type: MediaType = MediaType.MOVIE,
     q: Annotated[str, Query(max_length=200)] = "",
     page: Annotated[int, Query(ge=1)] = 1,
@@ -1859,9 +1860,7 @@ async def check_synced_rules(
     series_count = await db.scalar(select(func.count(Series.id)))
     main_server = await db.scalar(
         select(ServiceConfig).where(
-            ServiceConfig.service_type.in_(
-                [Service.PLEX, Service.JELLYFIN, Service.EMBY]
-            ),
+            ServiceConfig.service_type.in_(MEDIA_SERVERS),
             ServiceConfig.enabled.is_(True),
             ServiceConfig.is_main.is_(True),
         )

@@ -1,4 +1,4 @@
-﻿from enum import StrEnum, auto
+from enum import StrEnum, auto
 
 
 class Service(StrEnum):
@@ -7,6 +7,7 @@ class Service(StrEnum):
     JELLYFIN = auto()
     EMBY = auto()
     PLEX = auto()
+    SILO = auto()
     SEERR = auto()
     TAUTULLI = auto()
     TRACEARR = auto()

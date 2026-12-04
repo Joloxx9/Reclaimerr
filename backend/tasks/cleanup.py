@@ -430,6 +430,7 @@ async def _episode_file_peers(
             (Service.PLEX, episode.plex_rating_key),
             (Service.JELLYFIN, episode.jellyfin_episode_id),
             (Service.EMBY, episode.emby_episode_id),
+            (Service.SILO, episode.silo_episode_id),
         ):
             if item_id:
                 groups[("item", service.value, item_id)].add(episode.id)
@@ -5076,6 +5077,7 @@ LEAVING_SOON_MEDIA_SERVICES = {
     Service.PLEX,
     Service.JELLYFIN,
     Service.EMBY,
+    Service.SILO,
 }
 
 
@@ -9147,6 +9149,8 @@ def _episode_media_server_id(
         return episode.emby_episode_id
     if service_type is Service.PLEX:
         return episode.plex_rating_key
+    if service_type is Service.SILO:
+        return episode.silo_episode_id
     return None
 
 
@@ -15074,7 +15078,11 @@ async def _move_series_candidates(
                     main_service = service_manager.main_media_server
                     main_service_type = service_manager.main_media_server_type
                     if main_service and series_ref:
-                        if season_kept_by_other_copy:
+                        if season_kept_by_other_copy or (
+                            main_service_type is Service.SILO
+                        ):
+                            # Silo never deletes items; a rescan drops the
+                            # files that were just moved away.
                             if media_server_scan_path:
                                 await main_service.scan_item_path(
                                     media_server_scan_path

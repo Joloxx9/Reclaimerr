@@ -574,7 +574,7 @@ async def get_service_settings(
             payload["history_source"] = {
                 "preference": source.preference,
                 "provider": "playback_reporting"
-                if source.provider in {Service.JELLYFIN, Service.EMBY}
+                if source.provider in {Service.JELLYFIN, Service.EMBY, Service.SILO}
                 else source.provider,
                 "error": source.error,
             }

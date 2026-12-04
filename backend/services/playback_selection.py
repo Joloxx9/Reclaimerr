@@ -11,7 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.database.models import ServiceConfig
 from backend.enums import Service
 
-MEDIA_SERVICES = {Service.PLEX, Service.JELLYFIN, Service.EMBY}
+MEDIA_SERVICES = {Service.PLEX, Service.JELLYFIN, Service.EMBY, Service.SILO}
+# Servers whose own playback record is read as "playback_reporting": the
+# Playback Reporting plugin on Jellyfin and Emby, native history on Silo.
+NATIVE_HISTORY_SERVICES = {Service.JELLYFIN, Service.EMBY, Service.SILO}
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,7 +30,7 @@ class HistorySource:
 
     @property
     def provider_key(self) -> str | None:
-        if self.provider in {Service.JELLYFIN, Service.EMBY}:
+        if self.provider in NATIVE_HISTORY_SERVICES:
             return "playback_reporting"
         return self.provider.value if self.provider is not None else None
 
@@ -92,7 +95,7 @@ def resolve_history_sources(configs: list[ServiceConfig]) -> dict[int, HistorySo
                 and tautulli_server_id(config, configs) == server.id
             ):
                 candidates["tautulli"] = (Service.TAUTULLI, config.id, None)
-        if server.service_type in {Service.JELLYFIN, Service.EMBY}:
+        if server.service_type in NATIVE_HISTORY_SERVICES:
             candidates["playback_reporting"] = (server.service_type, server.id, None)
         chosen = preference if isinstance(preference, str) else "invalid"
         if chosen == "automatic":

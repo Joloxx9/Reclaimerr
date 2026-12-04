@@ -37,7 +37,9 @@ from backend.services.media_identity import (
     load_media_identity_ownership,
     supplemental_episode_join,
 )
+from backend.services.playback_selection import NATIVE_HISTORY_SERVICES
 from backend.services.plex import PlexService
+from backend.services.silo import SiloService
 from backend.user_types import MEDIA_SERVERS
 
 
@@ -143,7 +145,9 @@ _NativePlaybackTargets = tuple[
 class _FetchedWatchState:
     """One media server's watch data, pulled before any session is opened."""
 
-    service_instance: PlexService | JellyfinService | EmbyService | None = None
+    service_instance: (
+        PlexService | JellyfinService | EmbyService | SiloService | None
+    ) = None
     snapshots: list[MediaWatchSnapshot] = field(default_factory=list)
     native_playback_snapshots: list[NativePlaybackSnapshot] = field(
         default_factory=list
@@ -320,11 +324,7 @@ class MediaWatchSnapshotCache:
         configured: set[Service] = set()
         observable: set[Service] = set()
         for config in await self._get_configured_media_servers(session):
-            if config.service_type not in {
-                Service.PLEX,
-                Service.JELLYFIN,
-                Service.EMBY,
-            }:
+            if config.service_type not in {Service.PLEX, *NATIVE_HISTORY_SERVICES}:
                 continue
             configured.add(config.service_type)
             if self._config_watch_state_is_observable(config):
@@ -378,7 +378,7 @@ class MediaWatchSnapshotCache:
         supported = [
             config
             for config in servers
-            if config.service_type in {Service.PLEX, Service.JELLYFIN, Service.EMBY}
+            if config.service_type in {Service.PLEX, *NATIVE_HISTORY_SERVICES}
         ]
         if not supported:
             return True, None
@@ -533,6 +533,7 @@ class MediaWatchSnapshotCache:
             {
                 Service.JELLYFIN: Episode.jellyfin_episode_id,
                 Service.EMBY: Episode.emby_episode_id,
+                Service.SILO: Episode.silo_episode_id,
             }.get(source_service)
             if ownership.owns_service_id_columns(
                 source_service, source_service_config_id
@@ -673,7 +674,7 @@ class MediaWatchSnapshotCache:
         )
         episode_id_owners = {
             service: ownership.configs_owning_service_id_columns(service)
-            for service in (Service.JELLYFIN, Service.EMBY)
+            for service in NATIVE_HISTORY_SERVICES
         }
         for (
             episode_id,
@@ -681,6 +682,7 @@ class MediaWatchSnapshotCache:
             series_id,
             jellyfin_id,
             emby_id,
+            silo_id,
         ) in (
             await session.execute(
                 select(
@@ -689,6 +691,7 @@ class MediaWatchSnapshotCache:
                     Series.id,
                     Episode.jellyfin_episode_id,
                     Episode.emby_episode_id,
+                    Episode.silo_episode_id,
                 )
                 .join(Season, Episode.season_id == Season.id)
                 .join(Series, Season.series_id == Series.id)
@@ -698,6 +701,7 @@ class MediaWatchSnapshotCache:
             for service, source_id in (
                 (Service.JELLYFIN, jellyfin_id),
                 (Service.EMBY, emby_id),
+                (Service.SILO, silo_id),
             ):
                 if not source_id:
                     continue
@@ -937,6 +941,7 @@ class MediaWatchSnapshotCache:
             Service.PLEX: Episode.plex_rating_key,
             Service.JELLYFIN: Episode.jellyfin_episode_id,
             Service.EMBY: Episode.emby_episode_id,
+            Service.SILO: Episode.silo_episode_id,
         }.get(source_service)
         if id_column is None:
             return [], len(detailed)
@@ -1226,7 +1231,7 @@ class MediaWatchSnapshotCache:
             config.service_type, config.id
         )
         if not isinstance(
-            service_instance, (PlexService, JellyfinService, EmbyService)
+            service_instance, (PlexService, JellyfinService, EmbyService, SiloService)
         ):
             return _FetchedWatchState(error="media-server client is not initialized")
 
@@ -1324,8 +1329,7 @@ class MediaWatchSnapshotCache:
                 supported = [
                     cfg
                     for cfg in servers
-                    if cfg.service_type
-                    in {Service.PLEX, Service.JELLYFIN, Service.EMBY}
+                    if cfg.service_type in {Service.PLEX, *NATIVE_HISTORY_SERVICES}
                 ]
                 if not supported:
                     async with async_db() as session:
@@ -1353,7 +1357,7 @@ class MediaWatchSnapshotCache:
                     for config, fetch in fetched:
                         service_instance = fetch.service_instance
                         if fetch.error is not None:
-                            if config.service_type in {Service.JELLYFIN, Service.EMBY}:
+                            if config.service_type in NATIVE_HISTORY_SERVICES:
                                 self._set_native_playback_sync_state(
                                     config,
                                     available=False,
@@ -1385,10 +1389,7 @@ class MediaWatchSnapshotCache:
                             isinstance(service_instance, PlexService)
                             and fetch.incremental_mode
                         )
-                        is_native = config.service_type in {
-                            Service.JELLYFIN,
-                            Service.EMBY,
-                        }
+                        is_native = config.service_type in NATIVE_HISTORY_SERVICES
 
                         # Everything that reads or computes happens before the
                         # first write. SQLite holds its single write lock from the
@@ -1550,8 +1551,7 @@ class MediaWatchSnapshotCache:
                             f"{unmatched_episode_count} unmatched episode event(s)"
                             + (
                                 f", {len(native_playback_snapshots)} native playback row(s)"
-                                if config.service_type
-                                in {Service.JELLYFIN, Service.EMBY}
+                                if config.service_type in NATIVE_HISTORY_SERVICES
                                 else ""
                             )
                         )

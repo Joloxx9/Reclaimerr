@@ -15,6 +15,7 @@
   import JellyfinSVG from "$lib/components/svgs/jellyfin-svg.svelte";
   import PlexSVG from "$lib/components/svgs/plex-svg.svelte";
   import EmbySVG from "$lib/components/svgs/emby-svg.svelte";
+  import SiloSVG from "$lib/components/svgs/silo-svg.svelte";
   import ChevronsUpDown from "@lucide/svelte/icons/chevrons-up-down";
   import TriangleAlert from "@lucide/svelte/icons/triangle-alert";
   import { SettingsTab } from "$lib/types/shared";
@@ -111,6 +112,8 @@
                 <PlexSVG />
               {:else if library.serviceType === SettingsTab.Emby}
                 <EmbySVG />
+              {:else if library.serviceType === SettingsTab.Silo}
+                <SiloSVG />
               {/if}
             </span>
             <span class="truncate">{library.libraryName}</span>

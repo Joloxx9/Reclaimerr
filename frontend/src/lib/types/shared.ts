@@ -115,6 +115,7 @@ export enum SettingsTab {
   Jellyfin = "jellyfin",
   Emby = "emby",
   Plex = "plex",
+  Silo = "silo",
   Radarr = "radarr",
   Sonarr = "sonarr",
   Seerr = "seerr",
@@ -139,6 +140,7 @@ export const MEDIA_SERVERS = [
   SettingsTab.Jellyfin,
   SettingsTab.Emby,
   SettingsTab.Plex,
+  SettingsTab.Silo,
 ] as const;
 
 export type LibraryType = {

@@ -77,9 +77,12 @@
         </p>
         <p class="text-xs text-muted-foreground">
           History: {server.config.historySource?.error ??
-            HISTORY_PROVIDER_LABELS[
-              server.config.historySource?.provider ?? ""
-            ] ??
+            (server.serverKey === "silo" &&
+            server.config.historySource?.provider === "playback_reporting"
+              ? "Silo playback history"
+              : HISTORY_PROVIDER_LABELS[
+                  server.config.historySource?.provider ?? ""
+                ]) ??
             "not configured"}
         </p>
         <p class="text-xs text-muted-foreground">

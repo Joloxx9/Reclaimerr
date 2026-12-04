@@ -31,6 +31,7 @@ from backend.services.emby import EmbyService
 from backend.services.jellyfin import JellyfinService
 from backend.services.playback_history import _config_api_key, _tracearr_bindings
 from backend.services.plex import PlexService
+from backend.services.silo import SiloService
 from backend.services.tautulli import TautulliClient
 from backend.services.tracearr import TracearrClient
 
@@ -74,7 +75,7 @@ async def _plex_directory(config: ServiceConfig) -> list[WatchUserDirectoryEntry
 
 async def _emby_directory(config: ServiceConfig) -> list[WatchUserDirectoryEntry]:
     service = service_manager.get_media_server(config.service_type, config.id)
-    if not isinstance(service, (JellyfinService, EmbyService)):
+    if not isinstance(service, (JellyfinService, EmbyService, SiloService)):
         return []
     entries: list[WatchUserDirectoryEntry] = []
     for user in await service.get_users():
@@ -159,7 +160,7 @@ async def _collect_aliases(
 ) -> list[tuple[Service, WatchUserDirectoryEntry]]:
     if config.service_type is Service.PLEX:
         return [(Service.PLEX, entry) for entry in await _plex_directory(config)]
-    if config.service_type in {Service.JELLYFIN, Service.EMBY}:
+    if config.service_type in {Service.JELLYFIN, Service.EMBY, Service.SILO}:
         return [(config.service_type, entry) for entry in await _emby_directory(config)]
     if config.service_type is Service.TAUTULLI:
         # Tautulli only ever reports Plex accounts.

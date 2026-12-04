@@ -558,6 +558,7 @@ async def candidate_playback_target(
                 (Service.PLEX, episode.plex_rating_key),
                 (Service.JELLYFIN, episode.jellyfin_episode_id),
                 (Service.EMBY, episode.emby_episode_id),
+                (Service.SILO, episode.silo_episode_id),
             ):
                 owners = ownership.configs_owning_service_id_columns(service)
                 if item and len(owners) == 1:
