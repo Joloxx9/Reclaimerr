@@ -57,7 +57,9 @@ from backend.models.settings import (
     TracearrDiscoveryRequest,
     UpdateMediaLibrariesRequest,
 )
+from backend.services.admin_notices import reconcile_stale_library_notice
 from backend.services.playback_selection import resolve_history_sources
+from backend.services.scryer import ScryerClient, ScryerConnectionError
 from backend.services.tracearr import TracearrClient
 from backend.tasks.external_ratings import (
     DEFAULT_MDBLIST_REQUEST_LIMIT,
@@ -543,7 +545,7 @@ async def get_service_settings(
             ServiceMediaLibrary.media_type,
             ServiceMediaLibrary.selected,
             ServiceMediaLibrary.service_config_id,
-        ).order_by(ServiceMediaLibrary.media_type)
+        ).order_by(ServiceMediaLibrary.media_type, ServiceMediaLibrary.library_name)
     )
     libraries_by_config: dict[int | None, list[dict[str, Any]]] = {}
     for (
@@ -665,9 +667,20 @@ async def set_service_settings(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Set service settings for a given service."""
+    if data.service_type is Service.SCRYER:
+        data.name = _default_service_name(Service.SCRYER)
     service_name = data.name or _default_service_name(data.service_type)
     existing_result = await _find_existing_service_config(db, data, service_name)
     existing_config = existing_result.scalar_one_or_none()
+    if (
+        data.service_type is Service.SCRYER
+        and data.id is not None
+        and (
+            existing_config is None
+            or existing_config.service_type is not Service.SCRYER
+        )
+    ):
+        raise HTTPException(status_code=404, detail="Scryer configuration not found")
 
     # Preserve extra settings for older clients and server promotion requests.
     supplied_settings = dict(data.extra_settings or {})
@@ -1125,6 +1138,9 @@ async def _upsert_service_libraries(
         if library:
             library.selected = lib["selected"]
 
+    # autoflush is off, so flush before the notice reads the new selections
+    await db.flush()
+    await reconcile_stale_library_notice(db)
     await db.commit()
 
 
@@ -1140,24 +1156,35 @@ async def test_service_settings(
     if not resolved_api_key:
         existing = await _find_existing_service_config(db, data, service_name)
         existing_config = existing.scalar_one_or_none()
-        if not existing_config:
+        if not existing_config or existing_config.service_type != data.service_type:
             raise HTTPException(
                 status_code=400,
                 detail="API key is required to test a service that has not been configured yet",
             )
         resolved_api_key = fer_decrypt(existing_config.api_key)
 
-    success, error_msg = await service_manager.test_service(
-        data.service_type, data.base_url, resolved_api_key
-    )
-    if not success:
-        raise HTTPException(status_code=400, detail=error_msg)
+    connection: dict[str, Any] = {}
+    if data.service_type is Service.SCRYER:
+        try:
+            details = await ScryerClient(
+                data.base_url, resolved_api_key
+            ).inspect_connection()
+        except ScryerConnectionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        connection["scryer"] = details.model_dump()
+    else:
+        success, error_msg = await service_manager.test_service(
+            data.service_type, data.base_url, resolved_api_key
+        )
+        if not success:
+            raise HTTPException(status_code=400, detail=error_msg)
     return {
         "message": f"{data.service_type} settings tested successfully",
         "data": {
             "service_type": data.service_type,
             "base_url": data.base_url,
             "enabled": data.enabled,
+            **connection,
         },
     }
 

@@ -4,6 +4,7 @@ from enum import StrEnum, auto
 class Service(StrEnum):
     SONARR = auto()
     RADARR = auto()
+    SCRYER = auto()
     JELLYFIN = auto()
     EMBY = auto()
     PLEX = auto()

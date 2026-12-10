@@ -79,6 +79,10 @@ After reviewing the response, submit the same selection with `preview=false` and
 
 List queries can filter by media type, matched cleanup rule ID (`rule_id`), TMDB ID, internal series ID, season or episode number, and auto-delete state. A rule filter matches candidates whose `matched_rule_ids` array contains that ID. Mutating requests may include an `Idempotency-Key` header so an automation retry receives the original response without repeating the action.
 
+Use `auto_delete_state=blocked` to list candidates whose automatic deletion is on hold. The `auto_delete_blockers` array provides reason codes and, for scoped protections and requests, identifies the target and includes any known season and episode numbers. While a hold is active, `auto_delete_is_eligible` is false and `auto_delete_eligible_at` retains the review timer's deadline.
+
+Pressure-only candidates use `waiting_for_disk_pressure` or `disk_pressure_paused`. Their `auto_delete_eligible_at` is the review deadline and `auto_delete_is_eligible` is false while deletion depends on the storage policy.
+
 Candidate responses include `size_bytes`, the estimated size in bytes for the candidate's scope. A movie-version candidate reports only that version's size; movie, series, season, and episode candidates report their respective scope's size. The stored cleanup estimate takes precedence, with the scoped media size used when no estimate is available. Unknown sizes are `null`, and known zero sizes remain `0`. This field is also included in candidate action responses and newly recorded lifecycle event/webhook payloads; existing stored events are unchanged.
 
 Canceling suppresses automatic deletion only while the same candidate continuously qualifies. It does not prevent an administrator from manually deleting it. Permanent protection uses the separate `protect` action and blocks both automatic and manual candidate operations.
@@ -108,7 +112,7 @@ curl -X POST \
 
 `GET /api/v1/leaving-soon` returns cleanup candidates with automatic deletion enabled, manually scheduled deletions, and delayed approved deletion requests in one paginated list. It requires `candidates:read` (also granted by `candidates:manage`) and is linked as `leaving_soon` in API discovery.
 
-Each item includes `source` (`candidate`, `manual`, or `delete_request`), `delete_at`, `state`, `delete_operation` (`delete` or `move`), `scope`, `size_bytes`, title, year, TMDB ID, and Reclaimerr media IDs. Movie versions include `movie_version_id`; TV scopes include series, season, and episode IDs and numbers where applicable. `candidate_id`, `scheduled_deletion_id`, and `delete_request_id` identify the originating records when present. Scheduled entries use the saved target snapshot; filesystem paths, routing settings, and account details are omitted.
+Each item includes `source` (`candidate`, `manual`, or `delete_request`), `delete_at`, `state`, `delete_operation` (`delete` or `move`), `scope`, `size_bytes`, title, year, TMDB ID, and Reclaimerr media IDs. Movie versions include `movie_version_id`; TV scopes include series, season, and episode IDs and numbers where applicable, and `arr_config_ids` when a manual schedule is limited to some Sonarr copies (`null` means every copy). `candidate_id`, `scheduled_deletion_id`, and `delete_request_id` identify the originating records when present. Scheduled entries use the saved target snapshot; filesystem paths, routing settings, and account details are omitted.
 
 `size_bytes` describes only the selected scope, using the cleanup estimate or that scope's size for candidates, and the saved estimate for schedules. Unknown sizes are `null`; known zero sizes are `0`. Use `media_server_items` to open the target directly on a media server.
 
@@ -158,7 +162,7 @@ Both movie endpoints include a `versions` array, ordered by Reclaimerr version I
 
 - `GET /api/v1/scheduled-deletions` lists active standalone and request-linked schedules. Pass `active_only=false` to include completed and canceled entries.
 - `GET /api/v1/scheduled-deletions/{id}` returns the saved target summary, `scheduled_at`, state, last error, and any linked `delete_request_id`.
-- `POST /api/v1/scheduled-deletions` creates a standalone manual schedule for a synced target. Send `media_type`, Reclaimerr `media_id`, and a timezone-aware future `scheduled_at`. Include `movie_version_id` for one movie copy, `season_id` for a season, or both `season_id` and `episode_id` for an episode.
+- `POST /api/v1/scheduled-deletions` creates a standalone manual schedule for a synced target. Send `media_type`, Reclaimerr `media_id`, and a timezone-aware future `scheduled_at`. Include `movie_version_id` for one movie copy, `season_id` for a season, or both `season_id` and `episode_id` for an episode. For a series kept in several Sonarr instances (for example HD and UHD), add `arr_config_ids` to limit the schedule to those instances' copies; each must be one of the series' `copies[].arr_config_id`. Omit it to schedule every copy. A limited schedule only touches the named instances: if one is unavailable, no longer holds the same series, or shares its folder with a copy that was not named, the deletion fails without removing anything. The unnamed copies' current paths are read from their Sonarr instances, so the job also stops when one of them cannot be reached. A season or episode is removed through the episode files Sonarr lists for it, never by deleting a folder that merely has the season's name. Each of those files is checked on its own, following links, against the folders of the copies that were not named, and only the file IDs that pass are sent to Sonarr. The copies that were not named are checked the other way too: every file their instances list is resolved and must not be, or be inside, anything the run removes, and for a whole series both folders are scanned for links between them, so a link in either tree stops the deletion, as does an unnamed instance that cannot list its files. Before anything is removed, the schedule records each named instance's files; a retry leaves the instances that were done alone, compares the rest with that record, and refuses if a file was added, replaced or changed size, even when the library has not been synced yet. When another copy exists, the worker must be able to verify the relevant paths on disk. Configure mounts and per-instance path mappings when Sonarr paths are unavailable locally or differ between containers. Whole-series retries delete only the verified episode files and leave other files in the folder. It never falls back to a media server delete. If a removal fails partway, the schedule is reported as failed with the instances that were done. Series, season and episode records are kept while any other copy remains.
 - `POST /api/v1/scheduled-deletions/{id}/reschedule` takes a new `scheduled_at`. `POST /api/v1/scheduled-deletions/{id}/cancel` cancels the schedule. For an approved request's schedule, both actions require `delete_requests:manage`. Standalone schedules require `scheduled_deletions:manage`.
 
 Delete request and schedule lists use `page` (default 1) and `per_page` (default 50, maximum 200). The response includes `items`, `total`, `page`, `per_page`, and `total_pages`.
@@ -184,6 +188,15 @@ curl -H "Authorization: Bearer $RECLAIMERR_TOKEN" \
 curl -X POST -H "Authorization: Bearer $RECLAIMERR_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"media_type":"movie","media_id":42,"movie_version_id":71,"scheduled_at":"2099-06-01T16:30:00Z"}' \
+  "https://reclaimerr.example/api/v1/scheduled-deletions"
+```
+
+To schedule only one copy of a series or season, read `copies` from `GET /api/v1/series/{id}` (or the list route): each entry has `arr_config_id`, `name`, `path`, and `arr_series_id`. Schedule with that `arr_config_id` in `arr_config_ids`:
+
+```bash
+curl -X POST -H "Authorization: Bearer $RECLAIMERR_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"media_type":"series","media_id":42,"season_id":9,"arr_config_ids":[3],"scheduled_at":"2099-06-01T16:30:00Z"}' \
   "https://reclaimerr.example/api/v1/scheduled-deletions"
 ```
 

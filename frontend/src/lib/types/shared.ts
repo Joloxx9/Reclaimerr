@@ -118,6 +118,7 @@ export enum SettingsTab {
   Silo = "silo",
   Radarr = "radarr",
   Sonarr = "sonarr",
+  Scryer = "scryer",
   Seerr = "seerr",
   Tautulli = "tautulli",
   Tracearr = "tracearr",
@@ -171,6 +172,7 @@ export interface NotificationSetting {
   name: string | null;
   url: string;
   newCleanupCandidates: boolean;
+  cleanupFilesRemoved: boolean;
   requestApproved: boolean;
   requestDeclined: boolean;
   adminMessage: boolean;
@@ -201,6 +203,7 @@ export enum NotificationChannel {
 
 export enum NotificationType {
   NewCleanupCandidates = "new_cleanup_candidates",
+  CleanupFilesRemoved = "cleanup_files_removed",
   RequestApproved = "request_approved",
   RequestDeclined = "request_declined",
   AdminMessage = "admin_message",
@@ -586,7 +589,11 @@ export interface RulePreset {
   prerequisites: string[];
   required_services: ("sonarr" | "seerr")[];
   target_scopes: NonNullable<RuleDraft["target_scope"]>[];
-  required_inputs: ("library.id" | "playback.fully_watched_usernames")[];
+  required_inputs: (
+    | "library.id"
+    | "playback.fully_watched_usernames"
+    | "favorites.watched_by_each_user"
+  )[];
   rule: RuleDraft;
 }
 
@@ -1413,7 +1420,13 @@ export interface ReclaimCandidateEntry {
   auto_delete_is_eligible: boolean;
   auto_delete_is_active: boolean;
   auto_delete_state:
-    "disabled" | "scheduled" | "eligible" | "postponed" | "canceled";
+    | "disabled"
+    | "scheduled"
+    | "eligible"
+    | "postponed"
+    | "canceled"
+    | "waiting_for_disk_pressure"
+    | "disk_pressure_paused";
   auto_delete_cancelled_at: string | null;
   auto_delete_postponed_until: string | null;
   auto_delete_timer_started_at: string | null;
@@ -1544,6 +1557,15 @@ export interface DashboardLeavingSoonTitle {
   source: "candidate" | "manual" | "delete_request";
   scheduled_deletion_id: number | null;
   additional_count: number;
+}
+
+export interface DashboardRecentlyRemovedTitle {
+  id: number;
+  media_type: MediaType;
+  title: string | null;
+  poster_url: string | null;
+  removed_at: string;
+  copy_resolution: string | null;
 }
 
 export interface DashboardKpis {
@@ -1683,12 +1705,34 @@ export interface CalendarDay {
   items: CalendarItem[];
 }
 
+export interface CandidateDeletionBlocker {
+  code:
+    | "active_protection"
+    | "pending_protection_request"
+    | "pending_delete_request"
+    | "resync_pending"
+    | "rule_data_unavailable"
+    | "scheduled_deletion"
+    | "manual_schedule";
+  scope: CalendarItem["scope"] | null;
+  target_id: number | null;
+  season_number: number | null;
+  episode_number: number | null;
+}
+
 export interface CalendarResponse {
   start: string;
   end: string;
   days: CalendarDay[];
   total_items: number;
   total_bytes: number;
+  held_count: number;
+  held_items: {
+    candidate_id: number;
+    title: string;
+    year: number | null;
+    blockers: CandidateDeletionBlocker[];
+  }[];
 }
 
 export interface LogFileInfo {

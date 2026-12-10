@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -326,27 +326,36 @@ class SonarrClient:
             dates[series_id] = min(dates.get(series_id, imported_at), imported_at)
         return dates
 
-    async def get_disk_space(self) -> list[dict[str, int | str]]:
+    async def get_disk_space(
+        self, *, strict: bool = False
+    ) -> list[dict[str, int | str]]:
         """Get disk space stats from Sonarr (GET /diskspace).
 
         Returns a list of dicts with keys: path, free_space, total_space.
         These are reported by the Sonarr server itself, so they work correctly
         regardless of where Reclaimerr is running (Docker, remote machine, etc.).
         """
-        _, data = await self._make_request("GET", "diskspace")
+        status, data = await self._make_request("GET", "diskspace")
+        if strict and (status != 200 or not isinstance(data, list)):
+            raise ValueError("Sonarr disk space is unavailable")
         if not isinstance(data, list):
             return []
         disk_space: list[dict[str, int | str]] = []
         for entry in data:
             if not isinstance(entry, Mapping):
+                if strict:
+                    raise ValueError("Sonarr returned an invalid disk record")
                 continue
             path = _as_optional_str(entry.get("path"))
             if path is None:
+                if strict:
+                    raise ValueError("Sonarr returned a disk without a mount path")
                 continue
+            free = as_int(entry.get("freeSpace"))
             disk_space.append(
                 {
                     "path": path,
-                    "free_space": as_int(entry.get("freeSpace")) or 0,
+                    "free_space": free if free is not None else (-1 if strict else 0),
                     # 0 when the mount does not report a total, which some
                     # network and remote volumes do
                     "total_space": as_int(entry.get("totalSpace")) or 0,
@@ -931,22 +940,11 @@ class SonarrClient:
         if not episode_file_ids:
             return
 
-        await guard_arr_removal(self, Service.SONARR, episode_file_ids, files=True)
-        # delete the episode files in bulk
-        status_code, _ = await self._make_request(
-            "DELETE",
-            "episodefile/bulk",
-            json={"episodeFileIds": list(dict.fromkeys(episode_file_ids))},
-            timeout=120,
-            error_context=(
-                f"Failed to delete season {season_number} files for series {series_id} "
-                "via Sonarr"
-            ),
+        await _bulk_delete_episode_files(
+            self,
+            episode_file_ids,
+            f"Failed to delete season {season_number} files for series {series_id}",
         )
-        if status_code != 200:
-            raise ValueError(
-                f"Failed to delete season {season_number} files for series {series_id} (status: {status_code})"
-            )
 
     async def get_episodes(
         self, series_id: int, season_number: int | None = None
@@ -1032,7 +1030,9 @@ class SonarrClient:
             episode_numbers_by_season=episode_numbers_by_season,
         )
 
-    async def get_episode_files(self, series_id: int) -> list[dict[str, object]]:
+    async def get_episode_files(
+        self, series_id: int, *, strict: bool = False
+    ) -> list[dict[str, object]]:
         """Get the episode file records Sonarr holds for a series.
 
         Raw dicts like Radarr's `get_movie_files`: callers only need `id` and
@@ -1044,7 +1044,10 @@ class SonarrClient:
             params={"seriesId": series_id},
             timeout=60,
         )
-        if not isinstance(data, list):
+        if not isinstance(data, list) or (
+            strict
+            and (status_code != 200 or any(not isinstance(x, Mapping) for x in data))
+        ):
             raise ValueError(
                 f"Invalid response getting episode files for series {series_id} "
                 f"(status: {status_code})"
@@ -1057,13 +1060,20 @@ class SonarrClient:
         provider="sonarr",
         reference="episode_file_id",
     )
-    async def delete_episode_file(self, episode_file_id: int) -> None:
+    async def delete_episode_file(
+        self,
+        episode_file_id: int,
+        *,
+        before_delete: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
         """Delete a single episode file by its episode file ID.
 
         Args:
             episode_file_id: Sonarr episode file ID
         """
         await guard_arr_removal(self, Service.SONARR, [episode_file_id], files=True)
+        if before_delete is not None:
+            await before_delete()
         status_code, _ = await self._make_request(
             "DELETE",
             f"episodefile/{episode_file_id}",
@@ -1076,6 +1086,24 @@ class SonarrClient:
             raise ValueError(
                 f"Failed to delete episode file {episode_file_id} (status: {status_code})"
             )
+
+    @observe_step(
+        "provider_delete",
+        subject="provider_request",
+        provider="sonarr",
+        reference="episode_file_ids",
+    )
+    async def delete_episode_files(self, episode_file_ids: Sequence[int]) -> None:
+        """Delete exactly these episode files in one request.
+
+        Args:
+            episode_file_ids: Sonarr episode file IDs
+        """
+        await _bulk_delete_episode_files(
+            self,
+            episode_file_ids,
+            f"Failed to delete {len(set(episode_file_ids))} episode files",
+        )
 
     @observe_step(
         "provider_unmonitor",
@@ -1113,3 +1141,22 @@ class SonarrClient:
             if response.status_code == 200:
                 return True
             raise ValueError(f"Unexpected status code: {response.status_code}")
+
+
+async def _bulk_delete_episode_files(
+    client: SonarrClient, episode_file_ids: Sequence[int], failure: str
+) -> None:
+    """Guard, then delete these episode files in one bulk request."""
+    ids = list(dict.fromkeys(episode_file_ids))
+    if not ids:
+        return
+    await guard_arr_removal(client, Service.SONARR, ids, files=True)
+    status_code, _ = await client._make_request(
+        "DELETE",
+        "episodefile/bulk",
+        json={"episodeFileIds": ids},
+        timeout=120,
+        error_context=f"{failure} via Sonarr",
+    )
+    if status_code != 200:
+        raise ValueError(f"{failure} (status: {status_code})")

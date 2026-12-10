@@ -4,6 +4,76 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.24] - 2026-12-10
+
+### Added
+
+- Support for Scryer.
+- `GET /api/v1/series` and `/api/v1/series/{id}` list each series' Sonarr `copies`, and `POST /api/v1/scheduled-deletions` accepts `arr_config_ids` to schedule a series, season, or episode on just those instances' copies (for example UHD but not HD). Scheduled entries and `GET /api/v1/leaving-soon` report the limit. A limited deletion verifies each named instance before touching any, never falls back to another instance or a media server delete, and keeps the library records while another copy remains.
+- Season and episode rules have per-season air conditions from Sonarr: **Season has finale**, **Season has unaired episodes**, **Season finished airing**, **Days since season finale aired**, and **Days since season's last episode aired**. They describe the target's own season, not just the latest one, so a rule can protect a season until it finishes and give viewers a grace period after its finale. An episode without an air date counts as unaired. When Sonarr cannot return a series' episodes, protect rules that use these fields keep their existing protections. (#575)
+- **Is oldest available season** matches the lowest-numbered regular season still in the library (specials excluded), for deleting seasons in order without leaving gaps. (#575)
+- **Days since watched in this or earlier seasons** gives season and episode rules the latest watch across the target's season and every earlier regular season, from any user or media server. One protect rule such as `< 90` keeps the season being watched and every later season, while older seasons stay eligible. It is missing when none of those seasons has been watched. (#575)
+- Disk-pressure cleanup accepts season and episode Delete rules. A season target unmonitors the season and deletes only that season's Sonarr files, one at a time with the same checks as whole series; the series stays in Sonarr while other seasons have files. An episode target unmonitors the episode, deletes its one file, and is skipped when that file also holds other episodes. Both need a single Sonarr entry and matching media-server and Sonarr inventories. (#575)
+- **Favorite/watchlist users** conditions have a **Pick Users** button that lists media-server users with their favorite counts, so names no longer have to be typed. A mistyped name in a **matches none** condition matched every item. (#577)
+- The rule editor warns when a cleanup rule uses favorite conditions while **Settings → General → Ignore User Favorites** is on. That setting removes favorited items before rules run, so those conditions could never match them and the rule previewed zero matches without saying why. (#577)
+- The **Favorites watched by everyone who favorited them** preset matches movies or whole shows once every chosen user who favorited or watchlisted the item has fully watched it. It builds one "didn't favorite it, or finished it" group per user (up to 9), so a household no longer needs a rule for every combination of users. Users with no watch data under their favorites name are flagged, since their favorites can never match. (#577)
+
+### Changed
+
+- Sonarr season file deletes and copy-limited episode file deletes now share one bulk-delete path, so both get the same playback guard and error handling. The copy-deletion symlink tests skip on systems that cannot create symlinks (Windows without Developer Mode).
+
+### Fixed
+
+- The AniList ratings refresh no longer fails every run when one AniList ID has been deleted. AniList answers a whole batch with HTTP 404 in that case, so the batch is now split until the dead ID is isolated and skipped with a warning, and the rest still refresh. (#576)
+
+## [0.6.23] - 2026-12-02
+
+### Added
+
+- The dashboard has a **Recently Removed** row for movie, show, season, and episode deletions. Cards open the matching History results and show the removed copy's quality when it is known.
+
+### Fixed
+
+- Cleanup scans skip previously removed season copies when Sonarr and local storage confirm their files are gone. In a merged HD and UHD library, a rule that targets UHD can skip the removed copy while the HD copy stays visible.
+
+## [0.6.22] - 2026-11-30
+
+### Added
+
+- Enable **Cleanup Files Removed** for a destination under **Settings → Notifications** to get one summary per batch of successful deletions. It includes filenames where available and estimated space reclaimed by movie, show, season, or episode, with a batch total.
+- **Storage → Disk-pressure cleanup** can reclaim space from one filesystem until it reaches a recovery threshold. Preview the oldest-first order for movie versions and whole series, and use **Stop after current item** to end an active run. #564
+
+### Fixed
+
+- Cleanup scans no longer send a **New Cleanup Candidates** alert for a movie that's already flagged when another version matches a rule.
+- SMTP not working on Windows bundle.
+- Disk-pressure cleanup stops if it cannot verify the oldest-first order or if an authorizing rule changes before a deletion. Pressure-only candidates show the policy status alongside their review deadline. #564
+
+## [0.6.20] - 2026-11-27
+
+### Fixed
+
+- Deleting an HD or 4K movie copy now preserves Seerr request history and the other quality's Radarr association. The removed quality becomes requestable again after the media server registers the removal and Seerr runs Media Availability Sync. #560
+
+## [0.6.19] - 2026-11-27
+
+### Fixed
+
+- Protecting a season holds automatic deletion of that season, its episodes, and the whole series. Other seasons and their episodes can still be deleted automatically when eligible. The cleanup log, Candidates API, and Calendar show why a candidate is on hold. #556
+
+## [0.6.18] - 2026-11-25
+
+### Added
+
+- **Settings → Media Servers** lists the main server's libraries with a checkbox for each. **Sync Media** reads only checked libraries, so media in an unchecked one (for example a placeholder "Discover" library) leaves Reclaimerr on the next sync and is never a cleanup candidate. That holds even for a library with most of your media; the large-removal safeguard only waits a sync for titles missing from checked libraries. Every library starts checked, including after upgrading. **Refresh libraries** loads the list before the first sync.
+- An admin notice names any enabled cleanup rule whose library filter needs a library that is unchecked, since that filter finds nothing there. Filters that exclude an unchecked library are not flagged.
+
+### Fixed
+
+- **New Cleanup Candidates** notifications count and list only the candidates added by the current scan. Scans with zero additions send no alert.
+- Discord destinations that use the same webhook and thread receive one copy of each notification even when their formatting settings differ.
+- **Sync Media** no longer fails with `FOREIGN KEY constraint failed` on `episode_versions` when two series from the media server match the same show in Reclaimerr.
+
 ## [0.6.17] - 2026-11-22
 
 ### Added

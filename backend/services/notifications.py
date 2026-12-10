@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable
-from datetime import UTC, datetime, timedelta
+from collections.abc import AsyncIterator, Collection, Iterable
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from datetime import UTC, datetime
 from typing import Any
 
 import apprise
 from apprise.plugins.custom_json import NotifyJSON
+from apprise.plugins.discord import NotifyDiscord
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -39,7 +42,14 @@ from backend.database.models import (
     Series,
     User,
 )
-from backend.enums import LogLevel, NotificationChannel, NotificationType, UserRole
+from backend.enums import (
+    LogLevel,
+    MediaType,
+    NotificationChannel,
+    NotificationType,
+    UserRole,
+)
+from backend.models.lifecycle_events import CandidateFileEvent
 from backend.models.settings import normalize_notification_preferences
 from backend.services import email_templates
 from backend.services.admin_notices import create_event_notice
@@ -47,11 +57,13 @@ from backend.services.notification_destinations import (
     destination_approval_for_user,
     email_recipient_for,
     is_deliverable,
+    single_notification_plugin,
 )
 from backend.services.reclaim_stats import load_reclaim_totals
 from backend.services.smtp import SmtpConfig, build_mailto_url, load_smtp_config
 
 __all__ = [
+    "batch_cleanup_removal_notifications",
     "build_cleanup_notification_context",
     "test_system_email",
     "notify_task_failure",
@@ -61,6 +73,7 @@ __all__ = [
     "notify_all_users",
     "notify_admins",
     "media_event_context",
+    "record_cleanup_file_removal",
     "request_scope_label",
 ]
 
@@ -94,6 +107,7 @@ _APPRISE_ASSET = apprise.AppriseAsset(
 # which is what colours a Discord embed or picks an ntfy/Gotify priority.
 _NOTIFY_TYPES: dict[NotificationType, apprise.NotifyType] = {
     NotificationType.NEW_CLEANUP_CANDIDATES: apprise.NotifyType.INFO,
+    NotificationType.CLEANUP_FILES_REMOVED: apprise.NotifyType.SUCCESS,
     NotificationType.REQUEST_APPROVED: apprise.NotifyType.SUCCESS,
     NotificationType.REQUEST_DECLINED: apprise.NotifyType.WARNING,
     NotificationType.ADMIN_MESSAGE: apprise.NotifyType.WARNING,
@@ -113,6 +127,7 @@ _NOTIFY_TYPES: dict[NotificationType, apprise.NotifyType] = {
 # notice-backed types point at the app root instead.
 _NOTIFICATION_LINKS: dict[NotificationType, tuple[str, str]] = {
     NotificationType.NEW_CLEANUP_CANDIDATES: ("/candidates", "View cleanup candidates"),
+    NotificationType.CLEANUP_FILES_REMOVED: ("/history", "View reclaim history"),
     NotificationType.REQUEST_APPROVED: ("/requests", "View your requests"),
     NotificationType.REQUEST_DECLINED: ("/requests", "View your requests"),
     NotificationType.ADMIN_NEW_DELETE_REQUEST: ("/requests", "View requests"),
@@ -697,6 +712,40 @@ def _compose_body(
     if detail == "compact":
         return title, lead, _DEFAULT_BODY_FORMAT
 
+    if notification_type is NotificationType.CLEANUP_FILES_REMOVED:
+        grouped = defaultdict(list)
+        for removal in context.get("removals", []):
+            grouped[
+                (
+                    removal["media_type"],
+                    removal["tmdb_id"] or removal["title"],
+                    removal["scope"],
+                )
+            ].append(removal)
+
+        lines = []
+        for group in grouped.values():
+            first = group[0]
+            parts = [f"**{first['title']}**"]
+            if first["scope"]:
+                parts.append(first["scope"])
+            sizes = [
+                r["reclaimed_bytes"] for r in group if r["reclaimed_bytes"] is not None
+            ]
+            if sizes:
+                size_label = f"**{_format_bytes(sum(sizes))}**"
+                if len(sizes) < len(group):
+                    size_label += " (known sizes)"
+                parts.append(size_label)
+            else:
+                parts.append("Size unavailable")
+            file_names = dict.fromkeys(r["file_name"] for r in group if r["file_name"])
+            if file_names:
+                parts.append(", ".join(_code(name) for name in file_names))
+            lines.append("- " + _SEPARATOR.join(parts))
+        body = "\n\n".join((lead, "\n".join(lines))) if lines else lead
+        return title, body, _DEFAULT_BODY_FORMAT
+
     if notification_type in {
         NotificationType.REQUEST_APPROVED,
         NotificationType.REQUEST_DECLINED,
@@ -782,18 +831,11 @@ def _compose_body(
 
 
 async def build_cleanup_notification_context(
-    *,
-    created_count: int,
-    created_since: datetime,
+    candidate_ids: Collection[int],
 ) -> dict[str, Any]:
-    """Build context payload for cleanup-candidate notifications."""
-    if created_count <= 0:
+    """Build a notification from the candidate rows inserted by the scan."""
+    if not candidate_ids:
         return {"created_count": 0, "total_reclaimable_bytes": 0, "candidates": []}
-
-    # SQLite CURRENT_TIMESTAMP is second precision while Python timestamps carry
-    # microseconds. We'll use a small grace window to avoid missing rows created
-    # in the same second as scan start.
-    window_start = (created_since - timedelta(seconds=2)).replace(microsecond=0)
 
     async with async_db() as session:
         rows = (
@@ -809,39 +851,12 @@ async def build_cleanup_notification_context(
                     ReclaimCandidate.estimated_space_bytes,
                     ReclaimCandidate.reason_data,
                 )
-                .where(ReclaimCandidate.created_at >= window_start)
-                .order_by(desc(ReclaimCandidate.estimated_space_bytes))
+                .where(ReclaimCandidate.id.in_(candidate_ids))
+                .order_by(
+                    desc(ReclaimCandidate.estimated_space_bytes), ReclaimCandidate.id
+                )
             )
         ).all()
-        if not rows:
-            # fallback: if time window misses due to precision drift, at least
-            # summarize the latest created candidates instead of reporting 0 B.
-            rows = (
-                await session.execute(
-                    select(
-                        ReclaimCandidate.id,
-                        ReclaimCandidate.media_type,
-                        ReclaimCandidate.movie_id,
-                        ReclaimCandidate.movie_version_id,
-                        ReclaimCandidate.series_id,
-                        ReclaimCandidate.season_id,
-                        ReclaimCandidate.episode_id,
-                        ReclaimCandidate.estimated_space_bytes,
-                        ReclaimCandidate.reason_data,
-                    )
-                    .order_by(
-                        desc(ReclaimCandidate.created_at), desc(ReclaimCandidate.id)
-                    )
-                    .limit(max(created_count, 1))
-                )
-            ).all()
-            if not rows:
-                return {
-                    "created_count": created_count,
-                    "total_reclaimable_bytes": 0,
-                    "candidates": [],
-                }
-
         movie_ids = {r.movie_id for r in rows if r.movie_id is not None}
         series_ids = {r.series_id for r in rows if r.series_id is not None}
         movie_version_ids = {
@@ -963,10 +978,104 @@ async def build_cleanup_notification_context(
             )
 
         return {
-            "created_count": created_count,
+            "created_count": len(candidates),
             "total_reclaimable_bytes": total_reclaimable_bytes,
             "candidates": candidates,
         }
+
+
+_cleanup_removals: ContextVar[list[tuple[CandidateFileEvent, int | None]] | None] = (
+    ContextVar("cleanup_removals", default=None)
+)
+
+
+def record_cleanup_file_removal(
+    event: CandidateFileEvent, *, reclaimed_bytes: int | None = None
+) -> None:
+    """Record a committed removal for the current batch notification."""
+    removals = _cleanup_removals.get()
+    if removals is not None and event.action in {"deleted", "unmonitored"}:
+        removals.append((event, reclaimed_bytes))
+
+
+@asynccontextmanager
+async def batch_cleanup_removal_notifications() -> AsyncIterator[None]:
+    """Send one notification for the successful removals in a batch."""
+    if _cleanup_removals.get() is not None:
+        yield
+        return
+
+    removals: list[tuple[CandidateFileEvent, int | None]] = []
+    token = _cleanup_removals.set(removals)
+    try:
+        yield
+    finally:
+        _cleanup_removals.reset(token)
+        if removals:
+            try:
+                await _notify_cleanup_removals(removals)
+            except Exception as exc:
+                LOG.error(f"Failed to send cleanup removal notification: {exc}")
+
+
+async def _notify_cleanup_removals(
+    events: list[tuple[CandidateFileEvent, int | None]],
+) -> None:
+    removals = {}
+    for event, reclaimed_bytes in events:
+        path = (event.path or event.local_path or "").replace("\\", "/")
+        is_file = (
+            event.media_type == MediaType.MOVIE or event.episode_number is not None
+        )
+        title = event.title or "Unknown title"
+        scope = (
+            request_scope_label(None, event.season_number, event.episode_number)
+            if event.season_number is not None or event.episode_number is not None
+            else None
+        )
+        key = (
+            event.media_type,
+            event.tmdb_id or event.candidate_id,
+            title,
+            scope,
+            (path or event.movie_version_id) if is_file else event.candidate_id,
+        )
+        if key in removals and removals[key]["reclaimed_bytes"] is not None:
+            continue
+        removals[key] = {
+            "title": title,
+            "media_type": event.media_type.value,
+            "tmdb_id": event.tmdb_id,
+            "scope": scope,
+            "file_name": path.rsplit("/", 1)[-1] if is_file and path else None,
+            "reclaimed_bytes": reclaimed_bytes,
+        }
+
+    count = len(removals)
+    sizes = [
+        removal["reclaimed_bytes"]
+        for removal in removals.values()
+        if removal["reclaimed_bytes"] is not None
+    ]
+    total = sum(sizes) if sizes else None
+    message = f"Removed **{count}** {_plural(count, 'media item')}"
+    if total is not None:
+        message += f"{_SEPARATOR}**{_format_bytes(total)}** estimated reclaimed"
+        if len(sizes) < count:
+            message += " (known sizes)"
+    else:
+        message += f"{_SEPARATOR}reclaimed space unavailable"
+
+    await notify_all_users(
+        notification_type=NotificationType.CLEANUP_FILES_REMOVED,
+        title="Cleanup Files Removed",
+        message=message,
+        context={
+            "removed_count": count,
+            "total_reclaimed_bytes": total,
+            "removals": list(removals.values()),
+        },
+    )
 
 
 # Apprise sends Telegram legacy Markdown, which has no list syntax, so a "- "
@@ -995,9 +1104,14 @@ def _telegram_bullets(body: str) -> str:
     return "\n".join(out)
 
 
-def _destination_key(url: str) -> str:
+def _destination_key(url: str) -> tuple[str, ...]:
     """Identity of a destination, used to send each event once per target."""
-    return url.strip().rstrip("/")
+    url = url.strip()
+    if url.lower().startswith(("discord://", "https://discord", "http://discord")):
+        plugin = single_notification_plugin(url)
+        if isinstance(plugin, NotifyDiscord):
+            return (*plugin.url_identifier, plugin.thread_id or "")
+    return (url.rstrip("/"),)
 
 
 @retry(
@@ -1167,7 +1281,7 @@ async def notify_user(
     message: str,
     body_format: apprise.NotifyFormat = _DEFAULT_BODY_FORMAT,
     context: dict[str, Any] | None = None,
-    delivered: set[str] | None = None,
+    delivered: set[tuple[str, ...]] | None = None,
 ) -> dict[str, int]:
     """Send a notification to a specific user based on their notification preferences.
 
@@ -1310,7 +1424,7 @@ async def notify_admins(
         LOG.warning("No active admin users found to send notification to")
         return results
 
-    delivered: set[str] = set()
+    delivered: set[tuple[str, ...]] = set()
     for user in admin_users:
         user_results = await notify_user(
             user_id=user.id,
@@ -1338,7 +1452,7 @@ async def notify_users(
     """Send a notification to multiple specific users."""
     results = {"sent": 0, "failed": 0}
 
-    delivered: set[str] = set()
+    delivered: set[tuple[str, ...]] = set()
     for user_id in user_ids:
         user_results = await notify_user(
             user_id=user_id,
@@ -1381,7 +1495,7 @@ async def notify_all_users(
         return results
 
     type_field = _notification_type_to_field(notification_type)
-    delivered: set[str] = set()
+    delivered: set[tuple[str, ...]] = set()
 
     for user in users:
         eligible_settings = [
@@ -1461,6 +1575,7 @@ async def notify_all_users(
 def _notification_type_to_field(notification_type: NotificationType) -> str:
     mapping = {
         NotificationType.NEW_CLEANUP_CANDIDATES: "new_cleanup_candidates",
+        NotificationType.CLEANUP_FILES_REMOVED: "cleanup_files_removed",
         NotificationType.REQUEST_APPROVED: "request_approved",
         NotificationType.REQUEST_DECLINED: "request_declined",
         NotificationType.ADMIN_MESSAGE: "admin_message",
