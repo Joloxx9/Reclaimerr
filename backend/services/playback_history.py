@@ -3411,6 +3411,22 @@ async def load_playback_rule_snapshot(
         }
         for season_id, plex_id, jellyfin_id, emby_id, _, _ in season_identity_rows
     }
+    # Silo has no season items; a season is observable through its episodes,
+    # whose plays the native aggregates already roll up to the season.
+    silo_season_ids = (
+        await db.scalars(
+            select(Episode.season_id)
+            .join(Season, Episode.season_id == Season.id)
+            .join(Series, Season.series_id == Series.id)
+            .where(
+                Series.removed_at.is_(None),
+                Episode.silo_episode_id.is_not(None),
+            )
+            .distinct()
+        )
+    ).all()
+    for season_id in silo_season_ids:
+        target_services["season"].setdefault(season_id, set()).add(Service.SILO)
 
     episode_identity_rows = (
         await db.execute(
