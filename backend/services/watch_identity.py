@@ -40,6 +40,7 @@ ALIAS_SOURCE_SERVICES = (
     Service.PLEX,
     Service.JELLYFIN,
     Service.EMBY,
+    Service.SILO,
     Service.TAUTULLI,
     Service.TRACEARR,
 )

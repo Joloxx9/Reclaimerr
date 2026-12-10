@@ -88,7 +88,12 @@ def inspect_stored(path: Path, options: m.DiagnosticCheckRequest):
                     )
             services = collector.services()
             for service in services:
-                if service.enabled and service.service in ("plex", "jellyfin", "emby", "silo"):
+                if service.enabled and service.service in (
+                    "plex",
+                    "jellyfin",
+                    "emby",
+                    "silo",
+                ):
                     observations.append(
                         m.CheckObservation(
                             subject=service.alias + " history binding",

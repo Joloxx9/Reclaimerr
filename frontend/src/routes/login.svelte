@@ -19,6 +19,7 @@
   import PlexSVG from "$lib/components/svgs/plex-svg.svelte";
   import JellyfinSVG from "$lib/components/svgs/jellyfin-svg.svelte";
   import EmbySVG from "$lib/components/svgs/emby-svg.svelte";
+  import SiloSVG from "$lib/components/svgs/silo-svg.svelte";
   import { get_api } from "$lib/api";
   import { shuffleArray } from "$lib/utils/array";
   import { createLoginBackgroundPlayer } from "$lib/utils/login-background";
@@ -42,6 +43,7 @@
     jellyfin: JellyfinSVG,
     emby: EmbySVG,
     plex: PlexSVG,
+    silo: SiloSVG,
   };
 
   let username = $state("");

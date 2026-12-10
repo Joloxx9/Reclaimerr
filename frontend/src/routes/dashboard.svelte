@@ -26,6 +26,7 @@
   import { hasPageAccess } from "$lib/page-access";
   import JellyfinSVG from "$lib/components/svgs/jellyfin-svg.svelte";
   import EmbySVG from "$lib/components/svgs/emby-svg.svelte";
+  import SiloSVG from "$lib/components/svgs/silo-svg.svelte";
   import PlexSVG from "$lib/components/svgs/plex-svg.svelte";
   import SonarrSVG from "$lib/components/svgs/sonarr-svg.svelte";
   import RadarrSVG from "$lib/components/svgs/radarr-svg.svelte";
@@ -95,6 +96,7 @@
     plex: PlexSVG,
     jellyfin: JellyfinSVG,
     emby: EmbySVG,
+    silo: SiloSVG,
     seerr: SeerrSVG,
     sonarr: SonarrSVG,
     radarr: RadarrSVG,

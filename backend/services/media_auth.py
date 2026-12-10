@@ -486,6 +486,82 @@ async def authenticate_emby_family_credentials(
         )
 
 
+async def authenticate_silo_credentials(
+    *,
+    provider: MediaAuthProvider,
+    username: str,
+    password: str,
+) -> DiscoveredMediaUser:
+    """Check a Silo username and password through Silo's native /api/v2 login.
+
+    The Silo session opened by the check is signed out again right away, so
+    Reclaimerr never keeps a Silo token for the user.
+    """
+    api = f"{provider.base_url.rstrip('/')}/api/v2"
+    headers = {"accept": "application/json", "content-type": "application/json"}
+    async with niquests.AsyncSession() as session:
+        try:
+            response = await session.post(
+                f"{api}/auth/login",
+                headers=headers,
+                json={"username": username, "password": password},
+                timeout=30,
+            )
+        except Exception as exc:
+            raise MediaAuthProviderError("Media server authentication failed") from exc
+        if response.status_code in (400, 401, 422):
+            raise MediaAuthCredentialsError("Invalid media server credentials")
+        if response.status_code == 403:
+            raise MediaAuthAccessDeniedError("Media server account is disabled")
+        try:
+            response.raise_for_status()
+            data = response.json() if response.content else {}
+        except Exception as exc:
+            raise MediaAuthProviderError("Media server authentication failed") from exc
+        if not isinstance(data, dict) or not isinstance(data.get("user"), dict):
+            raise MediaAuthProviderError("Media server returned invalid auth response")
+
+        access_token = str(data.get("access_token") or "").strip()
+        if access_token:
+            try:
+                await session.post(
+                    f"{api}/auth/logout",
+                    headers={
+                        "accept": "application/json",
+                        "authorization": f"Bearer {access_token}",
+                    },
+                    timeout=15,
+                )
+            except Exception:
+                LOG.debug("Silo sign-out after credential check failed")
+
+    account = data["user"]
+    server_username = str(account.get("username") or "").strip() or username
+    return _build_discovered_user(
+        provider=provider,
+        source_user_id=str(account.get("id") or "").strip(),
+        username=server_username,
+        email=_silo_email(account),
+        display_name=server_username,
+        raw={"provider": provider.service_type.value, "account_id": account.get("id")},
+        local_role=(
+            UserRole.ADMIN
+            if str(account.get("role") or "").strip().lower() == "admin"
+            else UserRole.USER
+        ),
+    )
+
+
+def _silo_email(account: Mapping[str, Any]) -> str | None:
+    candidate = str(account.get("email") or "").strip()
+    if not candidate:
+        return None
+    try:
+        return validate_email(candidate, check_deliverability=False).normalized
+    except EmailNotValidError:
+        return None
+
+
 async def start_plex_pin_flow(
     *,
     provider: MediaAuthProvider,

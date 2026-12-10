@@ -40,6 +40,7 @@ from backend.services.media_auth import (
     _media_browser_auth_header,
     _media_policy_bool,
     _safe_unique_username,
+    _silo_email,
     default_allowed_pages_for_media_user,
     get_media_auth_provider,
     list_media_auth_providers,
@@ -49,6 +50,7 @@ from backend.services.media_auth import (
     upsert_media_identity,
 )
 from backend.services.seerr_emails import load_seerr_email_directory
+from backend.services.silo import SiloService
 from backend.services.smtp import auto_enable_system_email
 
 MAX_IMPORT_USERS = 1000
@@ -152,6 +154,115 @@ async def _with_seerr_emails(sources: list[ImportSource]) -> list[ImportSource]:
     return filled
 
 
+async def _media_server_sources(
+    provider: MediaAuthProvider, token: str
+) -> list[ImportSource]:
+    async with niquests.AsyncSession() as http:
+        if provider.service_type is not Service.PLEX:
+            response = await http.get(
+                f"{provider.base_url.rstrip('/')}/Users",
+                headers={
+                    "accept": "application/json",
+                    "X-Emby-Token": token,
+                    "authorization": _media_browser_auth_header(token),
+                },
+                timeout=30,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, list) or any(
+                not isinstance(u, dict) for u in payload
+            ):
+                raise ValueError("Invalid media server user directory")
+            sources = [_source(provider, user) for user in payload]
+        else:
+            headers = {"accept": "application/json", "X-Plex-Token": token}
+            identity_response = await http.get(
+                f"{provider.base_url.rstrip('/')}/identity",
+                headers=headers,
+                timeout=30,
+            )
+            identity_response.raise_for_status()
+            identity_payload = identity_response.json()
+            machine_id = (
+                _extract_machine_identifier(identity_payload)
+                if isinstance(identity_payload, dict)
+                else None
+            )
+            if not machine_id:
+                raise ValueError("Plex returned no server identity")
+            owner_response = await http.get(
+                PLEX_TV_USER_URL, headers=headers, timeout=30
+            )
+            owner_response.raise_for_status()
+            owner = owner_response.json()
+            if not isinstance(owner, dict):
+                raise ValueError("Invalid Plex owner profile")
+            sources = [_source(provider, owner, plex=True)]
+            response = await http.get(
+                PLEX_TV_USERS_URL,
+                headers={"accept": "application/xml"},
+                params={
+                    "X-Plex-Token": token,
+                    "X-Plex-Client-Identifier": MEDIA_AUTH_DEVICE_ID,
+                },
+                timeout=60,
+            )
+            response.raise_for_status()
+            root = ElementTree.fromstring(response.text or "")
+            if root.tag.split("}")[-1].lower() != "mediacontainer":
+                raise ValueError("Invalid Plex shared-user directory")
+            for user in root:
+                if user.tag.split("}")[-1].lower() != "user":
+                    continue
+                has_access = any(
+                    server.tag.split("}")[-1].lower() == "server"
+                    and str(server.get("machineIdentifier") or "").strip().lower()
+                    == machine_id.lower()
+                    for server in user
+                )
+                if (
+                    has_access
+                    and str(user.get("id")) != sources[0].identity.source_user_id
+                ):
+                    sources.append(_source(provider, dict(user.attrib), plex=True))
+    return sources
+
+
+async def _silo_sources(provider: MediaAuthProvider, token: str) -> list[ImportSource]:
+    """Read Silo login accounts through the native /api/v2 admin directory."""
+    client = SiloService(api_key=token, base_url=provider.base_url)
+    try:
+        accounts = await client.get_accounts()
+    finally:
+        await client.session.close()
+    sources: list[ImportSource] = []
+    for account in accounts:
+        source_id = str(account.get("id") or "").strip()
+        username = str(account.get("username") or "").strip()
+        if not source_id or not username:
+            raise ValueError("Media server returned an incomplete user profile")
+        email = _silo_email(account)
+        if email and len(email) > 120:
+            email = None
+        sources.append(
+            ImportSource(
+                _build_discovered_user(
+                    provider=provider,
+                    source_user_id=source_id,
+                    username=username,
+                    email=email,
+                    display_name=username,
+                    raw={"source": "media_user_import"},
+                ),
+                None
+                if account.get("enabled", True)
+                else "Media server user is disabled",
+            )
+        )
+    return sources
+
+
 async def discover_import_users(
     provider: MediaAuthProvider,
     api_key: str,
@@ -159,75 +270,10 @@ async def discover_import_users(
     """Strict discovery: transport failures must never look like an empty directory."""
     token = _decrypt_api_key(api_key)
     try:
-        async with niquests.AsyncSession() as http:
-            if provider.service_type is not Service.PLEX:
-                response = await http.get(
-                    f"{provider.base_url.rstrip('/')}/Users",
-                    headers={
-                        "accept": "application/json",
-                        "X-Emby-Token": token,
-                        "authorization": _media_browser_auth_header(token),
-                    },
-                    timeout=30,
-                )
-                response.raise_for_status()
-                payload = response.json()
-                if not isinstance(payload, list) or any(
-                    not isinstance(u, dict) for u in payload
-                ):
-                    raise ValueError("Invalid media server user directory")
-                sources = [_source(provider, user) for user in payload]
-            else:
-                headers = {"accept": "application/json", "X-Plex-Token": token}
-                identity_response = await http.get(
-                    f"{provider.base_url.rstrip('/')}/identity",
-                    headers=headers,
-                    timeout=30,
-                )
-                identity_response.raise_for_status()
-                identity_payload = identity_response.json()
-                machine_id = (
-                    _extract_machine_identifier(identity_payload)
-                    if isinstance(identity_payload, dict)
-                    else None
-                )
-                if not machine_id:
-                    raise ValueError("Plex returned no server identity")
-                owner_response = await http.get(
-                    PLEX_TV_USER_URL, headers=headers, timeout=30
-                )
-                owner_response.raise_for_status()
-                owner = owner_response.json()
-                if not isinstance(owner, dict):
-                    raise ValueError("Invalid Plex owner profile")
-                sources = [_source(provider, owner, plex=True)]
-                response = await http.get(
-                    PLEX_TV_USERS_URL,
-                    headers={"accept": "application/xml"},
-                    params={
-                        "X-Plex-Token": token,
-                        "X-Plex-Client-Identifier": MEDIA_AUTH_DEVICE_ID,
-                    },
-                    timeout=60,
-                )
-                response.raise_for_status()
-                root = ElementTree.fromstring(response.text or "")
-                if root.tag.split("}")[-1].lower() != "mediacontainer":
-                    raise ValueError("Invalid Plex shared-user directory")
-                for user in root:
-                    if user.tag.split("}")[-1].lower() != "user":
-                        continue
-                    has_access = any(
-                        server.tag.split("}")[-1].lower() == "server"
-                        and str(server.get("machineIdentifier") or "").strip().lower()
-                        == machine_id.lower()
-                        for server in user
-                    )
-                    if (
-                        has_access
-                        and str(user.get("id")) != sources[0].identity.source_user_id
-                    ):
-                        sources.append(_source(provider, dict(user.attrib), plex=True))
+        if provider.service_type is Service.SILO:
+            sources = await _silo_sources(provider, token)
+        else:
+            sources = await _media_server_sources(provider, token)
         sources = await _with_seerr_emails(sources)
         ids = [source.identity.source_user_id for source in sources]
         if len(ids) != len(set(ids)):

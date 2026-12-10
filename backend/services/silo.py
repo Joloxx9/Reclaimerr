@@ -445,6 +445,10 @@ class SiloService:
 
     # ----------------------------------------------------------------- users
 
+    async def get_accounts(self) -> list[JsonDict]:
+        """Return every Silo login account; transport failures raise."""
+        return [account async for account in self._pages("admin/users")]
+
     async def get_users(self) -> list[SiloUser]:
         """Return every household profile of every account.
 
@@ -514,15 +518,29 @@ class SiloService:
             items.extend(row for row in rows if isinstance(row, dict))
         return items
 
-    async def is_inventory_empty(self, media_type: MediaType) -> bool:
-        payload = await self._get(
-            "admin/catalog/items",
-            {
-                "type": "movie" if media_type is MediaType.MOVIE else "series",
-                "limit": 1,
-            },
+    async def is_inventory_empty(
+        self,
+        media_type: MediaType,
+        included_libraries: list[str] | None = None,
+    ) -> bool:
+        """Confirm the catalog (or the given libraries) holds no titles."""
+        scopes: list[dict[str, Any]] = (
+            [{}]
+            if included_libraries is None
+            else [{"library_id": library_id} for library_id in included_libraries]
         )
-        return isinstance(payload, dict) and payload.get("items") == []
+        for scope in scopes:
+            payload = await self._get(
+                "admin/catalog/items",
+                {
+                    "type": "movie" if media_type is MediaType.MOVIE else "series",
+                    "limit": 1,
+                    **scope,
+                },
+            )
+            if not (isinstance(payload, dict) and payload.get("items") == []):
+                return False
+        return True
 
     # ----------------------------------------------------------- watch state
 
@@ -707,8 +725,9 @@ class SiloService:
     ) -> list[AggregatedMovieData]:
         """Every movie with its files and its watch totals across profiles."""
         libraries = await self.get_movie_libraries()
-        if included_libraries:
-            libraries = [lib for lib in libraries if lib["name"] in included_libraries]
+        if included_libraries is not None:
+            wanted_ids = set(included_libraries)
+            libraries = [lib for lib in libraries if lib["id"] in wanted_ids]
         names = await self._library_names()
         wanted = {lib["id"] for lib in libraries}
         index = await self._get_watch_index()
@@ -778,8 +797,9 @@ class SiloService:
     ) -> list[AggregatedSeriesData]:
         """Every series with per-season and per-episode files and watch totals."""
         libraries = await self.get_series_libraries()
-        if included_libraries:
-            libraries = [lib for lib in libraries if lib["name"] in included_libraries]
+        if included_libraries is not None:
+            wanted_ids = set(included_libraries)
+            libraries = [lib for lib in libraries if lib["id"] in wanted_ids]
         names = await self._library_names()
         index = await self._get_watch_index()
 
