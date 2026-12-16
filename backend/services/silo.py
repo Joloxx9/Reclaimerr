@@ -25,6 +25,7 @@ How Silo maps onto Reclaimerr's media-server model:
 from __future__ import annotations
 
 import asyncio
+import time
 from collections import defaultdict
 from collections.abc import AsyncIterator, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -262,6 +263,8 @@ class SiloService:
         "_watch_lock",
         "_profile_lock",
         "_profile_ready",
+        "requests_enabled",
+        "_requests_checked_at",
     )
 
     def __init__(self, api_key: str, base_url: str) -> None:
@@ -280,6 +283,9 @@ class SiloService:
         self._watch_lock = asyncio.Lock()
         self._profile_lock = asyncio.Lock()
         self._profile_ready = False
+        # Whether Silo's own request system is on; None until first checked.
+        self.requests_enabled: bool | None = None
+        self._requests_checked_at: float | None = None
 
     # ------------------------------------------------------------------ HTTP
 
@@ -387,6 +393,32 @@ class SiloService:
             if status in {404, 405, 501}:
                 return None
             raise
+
+    # -------------------------------------------------------------- requests
+
+    async def refresh_requests_enabled(self, *, max_age: float = 300.0) -> bool | None:
+        """Check whether Silo's request system is switched on.
+
+        Silo is only used as a request source while its requests are enabled, so
+        a server that never used them cannot make every title read as
+        "nobody asked for this". A failed check keeps the last known answer.
+        """
+        now = time.monotonic()
+        if (
+            self._requests_checked_at is not None
+            and now - self._requests_checked_at < max_age
+        ):
+            return self.requests_enabled
+        try:
+            payload = await self._get_optional("admin/request-settings")
+        except Exception as exc:
+            LOG.warning(f"Silo request settings check failed: {exc}")
+            return self.requests_enabled
+        self._requests_checked_at = now
+        self.requests_enabled = bool(
+            isinstance(payload, dict) and payload.get("requests_enabled") is True
+        )
+        return self.requests_enabled
 
     # ---------------------------------------------------------------- health
 

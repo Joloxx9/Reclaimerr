@@ -3998,7 +3998,8 @@ async def explain_requester_watch(
     else:
         title = await db.scalar(select(Movie.title).where(Movie.tmdb_id == tmdb_id))
 
-    if not service_manager.has_seerr:
+    await service_manager.refresh_request_sources()
+    if not service_manager.has_request_source:
         return RequesterWatchExplainResponse(
             media_type=media_type,
             tmdb_id=tmdb_id,
@@ -4007,7 +4008,10 @@ async def explain_requester_watch(
             season_number=season_number,
             episode_number=episode_number,
             result=None,
-            reason="Seerr is not configured, so requester conditions never match.",
+            reason=(
+                "No request source (Seerr, or Silo with requests enabled) is "
+                "configured, so requester conditions never match."
+            ),
         )
 
     snapshot, snapshot_error = await seerr_snapshot_cache.get_request_snapshot(
@@ -4467,9 +4471,11 @@ async def _activate_seerr_request_resolver_for_rules(
     if not _rules_use_seerr_fields(rules):
         return True, None
 
-    if not service_manager.has_seerr:
+    await service_manager.refresh_request_sources()
+    if not service_manager.has_request_source:
         LOG.warning(
-            "Rule uses Seerr fields but no Seerr instance is configured; "
+            "Rule uses Seerr fields but no request source (Seerr, or Silo with "
+            "requests enabled) is configured; "
             "Seerr rule conditions will not match"
         )
         SeerrRequestResolver({}, requester_has_watched_by_key={}).activate()

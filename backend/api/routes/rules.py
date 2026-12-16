@@ -813,13 +813,14 @@ async def get_seerr_users(
         # bypass cache retry to recover from transient empty states if needed
         entries = await seerr_snapshot_cache.get_users(force_refresh=True)
 
+    # Silo servers with requests enabled are request sources too.
     names_by_config_id = {
-        config_id: (name or "Seerr")
-        for config_id, name in (
+        config_id: (name or service_type.value.capitalize())
+        for config_id, name, service_type in (
             await db.execute(
-                select(ServiceConfig.id, ServiceConfig.name).where(
-                    ServiceConfig.service_type == Service.SEERR
-                )
+                select(
+                    ServiceConfig.id, ServiceConfig.name, ServiceConfig.service_type
+                ).where(ServiceConfig.service_type.in_((Service.SEERR, Service.SILO)))
             )
         ).all()
     }

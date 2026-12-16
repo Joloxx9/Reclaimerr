@@ -16,6 +16,7 @@ from backend.services.radarr import RadarrClient
 from backend.services.scryer import ScryerClient
 from backend.services.seerr import SeerrClient
 from backend.services.silo import SiloService
+from backend.services.silo_requests import SiloRequestSource
 from backend.services.sonarr import SonarrClient
 from backend.services.tautulli import TautulliClient
 from backend.services.tracearr import TracearrClient
@@ -226,6 +227,31 @@ class ServiceManager:
         sees every instance.
         """
         return self._seerr or next(iter(self._seerr_clients.values()), None)
+
+    def request_sources(self) -> dict[int, SeerrClient | SiloRequestSource]:
+        """Every source of media requests, keyed by service config id.
+
+        Seerr instances, plus each Silo server whose own request system is on
+        (as last checked by `refresh_request_sources`). Only reads go through
+        here; anything that changes Seerr data keeps using `seerr_clients()`.
+        """
+        sources: dict[int, SeerrClient | SiloRequestSource] = dict(self._seerr_clients)
+        for config_id, silo in self._silo_clients.items():
+            if silo.requests_enabled:
+                sources[config_id] = SiloRequestSource(silo)
+        return sources
+
+    async def refresh_request_sources(self) -> None:
+        """Re-check which Silo servers have requests enabled (cached briefly)."""
+        for silo in list(self._silo_clients.values()):
+            await silo.refresh_requests_enabled()
+
+    @property
+    def has_request_source(self) -> bool:
+        """Whether any Seerr or any Silo with requests enabled is configured."""
+        return self.has_seerr or any(
+            silo.requests_enabled for silo in self._silo_clients.values()
+        )
 
     @property
     def has_seerr(self) -> bool:

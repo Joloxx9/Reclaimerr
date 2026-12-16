@@ -14,6 +14,7 @@ from backend.core.service_manager import service_manager
 from backend.enums import MediaType, SeerrRequestStatus
 from backend.models.services.seerr import SeerrRequest, SeerrUser
 from backend.services.seerr import SeerrClient
+from backend.services.silo_requests import SiloRequestSource
 
 
 @dataclass(slots=True)
@@ -135,8 +136,9 @@ class SeerrSnapshotCache:
     # ---------------------------------------------------------------- helpers
 
     @staticmethod
-    def _clients() -> dict[int, SeerrClient]:
-        return service_manager.seerr_clients()
+    def _clients() -> dict[int, SeerrClient | SiloRequestSource]:
+        # Every request source: Seerr instances and Silo servers with requests on.
+        return service_manager.request_sources()
 
     def _state(self, config_id: int) -> _SeerrInstanceState:
         state = self._instances.get(config_id)
@@ -235,7 +237,7 @@ class SeerrSnapshotCache:
     # --------------------------------------------------------- snapshot build
 
     async def _build_instance_snapshot(
-        self, config_id: int, client: SeerrClient
+        self, config_id: int, client: SeerrClient | SiloRequestSource
     ) -> SeerrRequestSnapshot:
         """Fetch and shape one Seerr's request state, with qualified requesters."""
         requests = await client.get_all_requests(filter="all")
@@ -437,7 +439,7 @@ class SeerrSnapshotCache:
     # ------------------------------------------------------------- refreshing
 
     async def _refresh_instance(
-        self, config_id: int, client: SeerrClient
+        self, config_id: int, client: SeerrClient | SiloRequestSource
     ) -> tuple[bool, str | None]:
         state = self._state(config_id)
         try:
@@ -558,6 +560,7 @@ class SeerrSnapshotCache:
         requests use it, since a full Seerr pull can take minutes and they hold
         a pooled DB connection the whole time they wait.
         """
+        await service_manager.refresh_request_sources()
         now = datetime.now(UTC)
         configured = set(self._clients())
         if not configured:
@@ -634,7 +637,11 @@ class SeerrSnapshotCache:
         return fallback
 
     async def _instance_users(
-        self, config_id: int, client: SeerrClient, *, force_refresh: bool
+        self,
+        config_id: int,
+        client: SeerrClient | SiloRequestSource,
+        *,
+        force_refresh: bool,
     ) -> list[SeerrUser]:
         state = self._state(config_id)
         now = datetime.now(UTC)
@@ -673,6 +680,7 @@ class SeerrSnapshotCache:
         self, *, force_refresh: bool = False
     ) -> list[SeerrInstanceUser]:
         """Return every configured Seerr's users, tagged with their instance."""
+        await service_manager.refresh_request_sources()
         async with self._users_lock:
             clients = self._clients()
             self._forget_removed_instances(set(clients))
