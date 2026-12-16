@@ -430,6 +430,9 @@ class GeneralSettings(Base):
     storage_pressure_last_run: Mapped[dict[str, Any] | None] = mapped_column(
         JSON, default=None
     )
+    storage_pressure_review: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON, default=None
+    )
 
     # cleanup and tagging settings
     worker_poll_min_seconds: Mapped[float | None] = mapped_column(Float, default=None)
@@ -1861,6 +1864,7 @@ class MovieArrRef(Base):
     arr_title_slug: Mapped[str | None] = mapped_column(String(255), default=None)
     arr_movie_path: Mapped[str | None] = mapped_column(String(2048), default=None)
     tmdb_id: Mapped[int | None] = mapped_column(Integer, default=None, index=True)
+    arr_tags: Mapped[list[str] | None] = mapped_column(JSON, default=None)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), onupdate=func.now(), init=False
     )
@@ -1889,6 +1893,7 @@ class SeriesArrRef(Base):
     arr_title_slug: Mapped[str | None] = mapped_column(String(255), default=None)
     arr_series_path: Mapped[str | None] = mapped_column(String(2048), default=None)
     tmdb_id: Mapped[int | None] = mapped_column(Integer, default=None, index=True)
+    arr_tags: Mapped[list[str] | None] = mapped_column(JSON, default=None)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), onupdate=func.now(), init=False
     )
@@ -2235,6 +2240,11 @@ class DeleteRequest(Base):
     )
     reviewed_by: Mapped[User | None] = relationship(
         foreign_keys=[reviewed_by_user_id], init=False, lazy="noload", repr=False
+    )
+    # Submission snapshots remain available after a token is deleted.
+    submitted_by_api_token_id: Mapped[int | None] = mapped_column(default=None)
+    submitted_by_api_token_name: Mapped[str | None] = mapped_column(
+        String(100), default=None
     )
     reviewed_by_api_token_id: Mapped[int | None] = mapped_column(
         ForeignKey("api_tokens.id", ondelete="SET NULL"), default=None

@@ -1,6 +1,6 @@
 import asyncio
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Any, Literal, TypeGuard, TypeVar, cast
@@ -123,6 +123,32 @@ def _soft_delete_guard_tripped(delete_count: int, live_count: int) -> bool:
     if live_count < MIN_LIBRARY_FOR_RATIO_CHECK:
         return False
     return delete_count > live_count * MAX_SOFT_DELETE_RATIO
+
+
+def match_sonarr_series(
+    arr_tmdb_id: int | None,
+    arr_tvdb_id: int | str | None,
+    series_id_by_tmdb: Mapping[int, int],
+    series_id_by_tvdb: Mapping[str, int],
+    tvdb_by_series_id: Mapping[int, str],
+) -> int | None:
+    """Resolve a Sonarr series to a local one: tmdb first, tvdb as the check.
+
+    Two different shows can carry the same TMDB id (a remake filed under the
+    original's entry, a mis-tagged import). Taking the tmdb hit on its own
+    attached the second show's Sonarr entry to the first, so approving the
+    first show's deletion removed both. When both sides know a TVDB id and they
+    disagree, the tmdb hit is a collision, not a match.
+    """
+    if arr_tmdb_id:
+        series_id = series_id_by_tmdb.get(arr_tmdb_id)
+        if series_id is not None:
+            known_tvdb = tvdb_by_series_id.get(series_id)
+            if not (arr_tvdb_id and known_tvdb) or known_tvdb == str(arr_tvdb_id):
+                return series_id
+    if arr_tvdb_id:
+        return series_id_by_tvdb.get(str(arr_tvdb_id))
+    return None
 
 
 async def _soft_delete_blocked(
@@ -2345,6 +2371,13 @@ async def sync_movies(
                             if arr_movie.path
                             else None
                         )
+                        arr_tags = sorted(
+                            {
+                                id_to_label[tag_id]
+                                for tag_id in arr_movie.tags
+                                if id_to_label.get(tag_id)
+                            }
+                        )
                         session.add(
                             MovieArrRef(
                                 movie_id=movie_id,
@@ -2353,6 +2386,7 @@ async def sync_movies(
                                 arr_title_slug=arr_movie.title_slug,
                                 arr_movie_path=arr_path,
                                 tmdb_id=arr_movie.tmdb_id,
+                                arr_tags=arr_tags,
                             )
                         )
                         if arr_movie.has_file and arr_movie.file_added_at is not None:
@@ -2363,10 +2397,7 @@ async def sync_movies(
                                     arr_movie.file_added_at,
                                 )
                             )
-                        for tag_id in arr_movie.tags:
-                            label = id_to_label.get(tag_id)
-                            if label:
-                                movie_tags.setdefault(movie_id, set()).add(label)
+                        movie_tags.setdefault(movie_id, set()).update(arr_tags)
 
                 # write resolved tags back to Movie rows
                 for movie_id in movie_id_by_tmdb.values():
@@ -2875,16 +2906,20 @@ async def sync_series(
                     for series_id, _tmdb_id, tvdb_id in series_rows
                     if tvdb_id
                 }
+                tvdb_by_series_id = {
+                    series_id: str(tvdb_id)
+                    for series_id, _tmdb_id, tvdb_id in series_rows
+                    if tvdb_id
+                }
 
                 def _match_series_id(arr_series: Any) -> int | None:
-                    """Resolve a Sonarr series to a local one, tmdb first."""
-                    if arr_series.tmdb_id:
-                        series_id = series_id_by_tmdb.get(arr_series.tmdb_id)
-                        if series_id is not None:
-                            return series_id
-                    if arr_series.tvdb_id:
-                        return series_id_by_tvdb.get(str(arr_series.tvdb_id))
-                    return None
+                    return match_sonarr_series(
+                        arr_series.tmdb_id,
+                        arr_series.tvdb_id,
+                        series_id_by_tmdb,
+                        series_id_by_tvdb,
+                        tvdb_by_series_id,
+                    )
 
                 # accumulate resolved tag labels per series across all Sonarr instances
                 series_tags: dict[int, set[str]] = {}
@@ -2982,6 +3017,13 @@ async def sync_series(
                             if arr_series.path
                             else None
                         )
+                        arr_tags = sorted(
+                            {
+                                id_to_label[tag_id]
+                                for tag_id in arr_series.tags
+                                if id_to_label.get(tag_id)
+                            }
+                        )
                         arr_refs.append(
                             SeriesArrRef(
                                 series_id=series_id,
@@ -2990,12 +3032,10 @@ async def sync_series(
                                 arr_title_slug=arr_series.title_slug,
                                 arr_series_path=arr_path,
                                 tmdb_id=arr_series.tmdb_id or None,
+                                arr_tags=arr_tags,
                             )
                         )
-                        for tag_id in arr_series.tags:
-                            label = id_to_label.get(tag_id)
-                            if label:
-                                series_tags.setdefault(series_id, set()).add(label)
+                        series_tags.setdefault(series_id, set()).update(arr_tags)
 
                 # All Sonarr and media-server HTTP is finished. Replace refs and
                 # numbered data together without holding the writer while

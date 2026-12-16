@@ -112,6 +112,10 @@ If several matched rules disagree, the most conservative action wins: Change Qua
 
 Cleanup-candidate rules can target one or more Radarr or Sonarr instances. Reclaimerr applies the rule's managed tag to every selected instance where the item exists and limits ARR deletion or unmonitor actions to those selections. For movie versions, the synchronized Radarr movie folder must match the media-server file path before an explicitly selected instance is used. Configure instance-scoped Path Mappings in General Settings when the services report different container path prefixes. Leaving every instance unselected preserves automatic path-based routing across all matching active instances.
 
+Arr tag conditions combine tags from the selected instances. With no selection, they use tags from all instances. If a selected instance is unavailable, its tags are unknown and the tag condition cannot match.
+
+Candidate cards show the last synced tags from the instances selected by their matching rules. A card that groups several candidates can show tags from each candidate's instances. Media Details shows the last synced tags from all enabled instances. Run Sync Media after upgrading to populate these tags for existing items.
+
 When automatic deletion is enabled for a rule, the rule can also override the review period. Leave the override empty to inherit the default movie or TV delay. Values from `0` through `3650` days are supported, with `0` meaning immediately eligible. When multiple auto-delete-enabled cleanup rules match the same item, Reclaimerr uses the longest applicable delay so a shorter rule cannot reduce another rule's review period.
 
 ## Target Scopes
@@ -482,6 +486,23 @@ Season fully watched is true                                 (candidate)
 Days since watched in this or earlier seasons < 90           (protect)
 ```
 
+### Season Finale Downloads
+
+Season rules can check when the finale of that season became available locally. Sonarr must tag the episode as a season or series finale.
+
+| Field | Meaning |
+| --- | --- |
+| Season finale downloaded | Sonarr reports a file for this season's finale. |
+| Days since season finale imported | Days since the earliest successful import in Sonarr history for the downloaded finale. If no matching history exists, Reclaimerr uses the current file's import date if available. |
+
+The age is missing when the finale has no file or import date. If the series is mapped to multiple Sonarr instances, a finale file on any mapped instance counts, and the earliest import date among the downloaded copies is used. If the import history request fails, the affected age is unknown and existing automated protections for rules using it are kept.
+
+```text
+Season finished airing is true
+Season finale downloaded is true
+Days since season finale imported > 90                      (candidate)
+```
+
 ### Targeting One Copy Of A Series
 
 If you keep the same series twice - an HD copy and a UHD copy - both share one set of season records, so season fields such as size, path, resolution, and HDR describe whichever copy your main media server reported, not the copy you had in mind. A condition like `video.height is 2160` therefore cannot reliably single out the UHD copy.
@@ -646,6 +667,8 @@ Plex playback fields, including playback-user rules, require Tautulli or a Plex-
 If no applicable source is configured, a native snapshot refresh fails, an import request fails, or an item cannot be observed through an available source, playback values are unknown. Unknown values cannot create cleanup candidates. Existing automated protections are preserved until the affected playback rule can be evaluated again.
 
 Immediately before automatic deletion, eligible candidates whose matched rules use playback fields are checked again against freshly refreshed data. An item that was watched after becoming a candidate, or whose playback state cannot be observed safely, is not authorized for deletion by that playback rule.
+
+Automatic deletion also rechecks Arr tag conditions. If a required instance is unavailable or a matched tag rule stops matching, scheduled retention skips the candidate. A later check can confirm the tags, or the next cleanup scan can update which rules match.
 
 ## Import and Export
 

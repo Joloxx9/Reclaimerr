@@ -18,6 +18,7 @@ from backend.core.playback_history_fields import (
     HISTORY_FIELD_LABELS,
     HISTORY_RULE_FIELDS,
 )
+from backend.core.rule_actions import ArrServiceName, get_arr_service_config_ids
 from backend.core.seerr_identity import is_qualified_seerr_user_id
 from backend.core.utils.filesystem import (
     mapped_path_variants,
@@ -59,12 +60,21 @@ SONARR_SEASON_HAS_UNAIRED_FIELD = "sonarr.season_has_unaired_episodes"
 SONARR_SEASON_FINISHED_AIRING_FIELD = "sonarr.season_finished_airing"
 SONARR_SEASON_DAYS_SINCE_FINALE_FIELD = "sonarr.days_since_season_finale"
 SONARR_SEASON_DAYS_SINCE_LAST_AIRED_FIELD = "sonarr.days_since_season_last_aired"
-SONARR_SEASON_RULE_FIELDS = {
+SONARR_SEASON_FINALE_DOWNLOADED_FIELD = "sonarr.season_finale_downloaded"
+SONARR_SEASON_DAYS_SINCE_FINALE_IMPORTED_FIELD = (
+    "sonarr.days_since_season_finale_imported"
+)
+SONARR_SEASON_AIR_RULE_FIELDS = {
     SONARR_SEASON_HAS_FINALE_FIELD,
     SONARR_SEASON_HAS_UNAIRED_FIELD,
     SONARR_SEASON_FINISHED_AIRING_FIELD,
     SONARR_SEASON_DAYS_SINCE_FINALE_FIELD,
     SONARR_SEASON_DAYS_SINCE_LAST_AIRED_FIELD,
+}
+SONARR_SEASON_RULE_FIELDS = {
+    *SONARR_SEASON_AIR_RULE_FIELDS,
+    SONARR_SEASON_FINALE_DOWNLOADED_FIELD,
+    SONARR_SEASON_DAYS_SINCE_FINALE_IMPORTED_FIELD,
 }
 SONARR_RULE_FIELDS = {
     "sonarr.series_status",
@@ -286,6 +296,8 @@ FIELD_LABELS: dict[str, str] = {
     "sonarr.season_finished_airing": "Season finished airing",
     "sonarr.days_since_season_finale": "Days since season finale aired",
     "sonarr.days_since_season_last_aired": "Days since season's last episode aired",
+    SONARR_SEASON_FINALE_DOWNLOADED_FIELD: "Season finale downloaded",
+    SONARR_SEASON_DAYS_SINCE_FINALE_IMPORTED_FIELD: "Days since season finale imported",
     "sonarr.series_status": "Sonarr series status",
     "seerr.requested": "Seerr requested",
     "seerr.requested_by_user_ids": "Seerr requester IDs",
@@ -421,6 +433,7 @@ NUMERIC_FIELDS = {
     "season.days_since_watched_this_or_earlier",
     "sonarr.days_since_season_finale",
     "sonarr.days_since_season_last_aired",
+    SONARR_SEASON_DAYS_SINCE_FINALE_IMPORTED_FIELD,
     "episode.number",
     "episode.season_number",
     "episode.days_since_air_date",
@@ -582,6 +595,7 @@ BOOLEAN_FIELDS = {
     "sonarr.season_has_finale",
     "sonarr.season_has_unaired_episodes",
     "sonarr.season_finished_airing",
+    SONARR_SEASON_FINALE_DOWNLOADED_FIELD,
     "seerr.requested",
     "seerr.requester_has_watched",
     "seerr.requester_watched_after_request",
@@ -1031,7 +1045,7 @@ TARGET_SCOPE_ALLOWED_FIELDS: dict[str, set[str]] = {
         "rottentomatoes.tomato_vote_count",
         "series.status",
         "sonarr.series_status",
-        *SONARR_SEASON_RULE_FIELDS,
+        *SONARR_SEASON_AIR_RULE_FIELDS,
         "series.library_season_count",
         "series.tmdb_season_count",
         "tmdb.days_since_first_air_date",
@@ -1652,17 +1666,21 @@ class SonarrRuleDataResolver:
         )
 
     def season_context(
-        self, series_id: int | None, season_number: int, now: datetime
+        self,
+        series_id: int | None,
+        season_number: int,
+        now: datetime,
+        target_scope: str,
     ) -> dict[str, object]:
-        """Return the per-season Sonarr air fields for one season."""
+        """Return the Sonarr fields for one season."""
         state = (
             self._season_air_states.get((series_id, season_number))
             if series_id is not None
             else None
         )
         if state is None:
-            return dict.fromkeys(SONARR_SEASON_RULE_FIELDS, RULE_VALUE_UNAVAILABLE)
-        return {
+            return _unavailable_sonarr_season_context(target_scope)
+        values: dict[str, object] = {
             SONARR_SEASON_HAS_FINALE_FIELD: state.has_finale,
             SONARR_SEASON_HAS_UNAIRED_FIELD: state.has_unaired_episodes,
             SONARR_SEASON_FINISHED_AIRING_FIELD: state.finished_airing,
@@ -1673,21 +1691,80 @@ class SonarrRuleDataResolver:
                 state.last_aired_at, now
             ),
         }
+        if target_scope == TARGET_SEASON:
+            values[SONARR_SEASON_FINALE_DOWNLOADED_FIELD] = state.finale_downloaded
+            values[SONARR_SEASON_DAYS_SINCE_FINALE_IMPORTED_FIELD] = (
+                _days_between(state.finale_imported_at, now)
+                if not state.finale_import_history_unavailable
+                else RULE_VALUE_UNAVAILABLE
+            )
+        return values
 
 
 @dataclass(frozen=True, slots=True)
 class SonarrSeasonAirState:
-    """Air state of one season, merged across the Sonarr instances holding it."""
+    """Air and finale file state for a season across its Sonarr instances."""
 
     has_finale: bool
     has_unaired_episodes: bool
     # the latest aired finale; None while the finale is still to come
     finale_aired_at: datetime | None
     last_aired_at: datetime | None
+    finale_downloaded: bool = False
+    finale_imported_at: datetime | None = None
+    finale_import_history_unavailable: bool = False
 
     @property
     def finished_airing(self) -> bool:
         return self.finale_aired_at is not None and not self.has_unaired_episodes
+
+
+class ArrTagRuleDataResolver:
+    """Instance-specific tags fetched for the current rule evaluation run."""
+
+    _ctx: ContextVar[ArrTagRuleDataResolver | None] = ContextVar(
+        "arr_tag_rule_data_resolver", default=None
+    )
+
+    def __init__(self, *, require_fresh: bool = False) -> None:
+        self.require_fresh = require_fresh
+        self.unscoped_config_ids: dict[ArrServiceName, set[int]] = {}
+        self.tags_by_config: dict[
+            tuple[ArrServiceName, int], dict[int, set[str] | None]
+        ] = {}
+
+    def activate(self) -> None:
+        self._ctx.set(self)
+
+    @classmethod
+    def resolve(
+        cls, service: ArrServiceName, config_ids: list[int], media: Movie | Series
+    ) -> object:
+        snapshot = cls._ctx.get()
+        if not config_ids and (snapshot is None or not snapshot.require_fresh):
+            return media.arr_tags or []
+        if snapshot is None:
+            return RULE_VALUE_UNAVAILABLE
+
+        required_configs = config_ids or snapshot.unscoped_config_ids.get(service)
+        if not required_configs:
+            return RULE_VALUE_UNAVAILABLE
+
+        tags: set[str] = set()
+        found_media = False
+        for config_id in required_configs:
+            tags_by_media = snapshot.tags_by_config.get((service, config_id))
+            if tags_by_media is None:
+                return RULE_VALUE_UNAVAILABLE
+            if media.id in tags_by_media:
+                media_tags = tags_by_media[media.id]
+                if media_tags is None:
+                    return RULE_VALUE_UNAVAILABLE
+                found_media = True
+                tags.update(media_tags)
+        if snapshot.require_fresh and not found_media:
+            return RULE_VALUE_UNAVAILABLE
+        return sorted(tags)
 
 
 class PlaybackHistoryResolver:
@@ -2178,7 +2255,7 @@ def evaluate_advanced_rule(
 
     compute_disk = _rule_uses_disk_fields(definition)
     context = _build_context(
-        target_scope, movie, version, series, season, episode, compute_disk
+        target_scope, movie, version, series, season, episode, compute_disk, rule
     )
     matched: dict[str, Any] = {}
     reasons: list[dict[str, Any]] = []
@@ -2232,6 +2309,7 @@ def evaluate_advanced_rule_state(
         season,
         episode,
         _rule_uses_disk_fields(definition),
+        rule,
     )
     if current_scan.get() is not None:
         context["_support_conditions"] = {}
@@ -2280,6 +2358,7 @@ def explain_advanced_rule(
         season,
         episode,
         _rule_uses_disk_fields(definition),
+        rule,
     )
     context["_support_conditions"] = {}
 
@@ -2773,6 +2852,13 @@ def _has_enabled_condition(node: dict[str, Any]) -> bool:
     )
 
 
+def _arr_tags_for_rule(
+    rule: ReclaimRule | None, service: ArrServiceName, media: Movie | Series
+) -> object:
+    config_ids = get_arr_service_config_ids(rule.action if rule else None, service)
+    return ArrTagRuleDataResolver.resolve(service, config_ids, media)
+
+
 def _build_context(
     target_scope: str,
     movie: Movie | None,
@@ -2781,6 +2867,7 @@ def _build_context(
     season: Season | None,
     episode: Episode | None = None,
     compute_disk: bool = True,
+    rule: ReclaimRule | None = None,
 ) -> dict[str, Any]:
     """Build the context dictionary for evaluating a rule against a specific target scope."""
     now = datetime.now(UTC)
@@ -2920,7 +3007,7 @@ def _build_context(
             "video.color_transfer": version.video_color_transfer,
             "video.color_primaries": version.video_color_primaries,
             "media.duration": version.duration,
-            "arr.tags": movie.arr_tags or [],
+            "arr.tags": _arr_tags_for_rule(rule, "radarr", movie),
             "arr.movie_ids": (
                 _arr_resolver.movie_ids(movie.id)
                 if _arr_resolver
@@ -3104,7 +3191,7 @@ def _build_context(
             "video.height": series.max_video_height,
             "audio.channels": series.max_audio_channels,
             "subtitle.languages": series.subtitle_languages,
-            "arr.tags": series.arr_tags or [],
+            "arr.tags": _arr_tags_for_rule(rule, "sonarr", series),
             "arr.series_ids": (
                 _arr_resolver.series_ids(series.id)
                 if _arr_resolver
@@ -3279,7 +3366,7 @@ def _build_context(
                 series, season.season_number, now
             ),
             **_sonarr_season_context(
-                _sonarr_resolver, series.id, season.season_number, now
+                _sonarr_resolver, series.id, season.season_number, now, TARGET_SEASON
             ),
             "season.position_by_air_date": (
                 _rank_resolver.season_rank(season.id)
@@ -3336,7 +3423,7 @@ def _build_context(
             "audio.channels": season.max_audio_channels,
             "audio.languages": season.audio_languages,
             "subtitle.languages": season.subtitle_languages,
-            "arr.tags": series.arr_tags or [],
+            "arr.tags": _arr_tags_for_rule(rule, "sonarr", series),
             "arr.series_ids": (
                 _arr_resolver.series_ids(series.id)
                 if _arr_resolver
@@ -3533,7 +3620,7 @@ def _build_context(
                 series, season.season_number, now
             ),
             **_sonarr_season_context(
-                _sonarr_resolver, series.id, season.season_number, now
+                _sonarr_resolver, series.id, season.season_number, now, TARGET_EPISODE
             ),
             "season.position_by_air_date": (
                 _rank_resolver.season_rank(season.id)
@@ -3583,7 +3670,7 @@ def _build_context(
             "series.status": series.status,
             "series.tmdb_season_count": series.season_count,
             "series.library_season_count": _library_season_count(series),
-            "arr.tags": series.arr_tags or [],
+            "arr.tags": _arr_tags_for_rule(rule, "sonarr", series),
             "arr.series_ids": (
                 _arr_resolver.series_ids(series.id)
                 if _arr_resolver
@@ -3988,10 +4075,20 @@ def _sonarr_season_context(
     series_id: int | None,
     season_number: int,
     now: datetime,
+    target_scope: str,
 ) -> dict[str, object]:
     if resolver is None:
-        return dict.fromkeys(SONARR_SEASON_RULE_FIELDS, RULE_VALUE_UNAVAILABLE)
-    return resolver.season_context(series_id, season_number, now)
+        return _unavailable_sonarr_season_context(target_scope)
+    return resolver.season_context(series_id, season_number, now, target_scope)
+
+
+def _unavailable_sonarr_season_context(target_scope: str) -> dict[str, object]:
+    fields = (
+        SONARR_SEASON_RULE_FIELDS
+        if target_scope == TARGET_SEASON
+        else SONARR_SEASON_AIR_RULE_FIELDS
+    )
+    return dict.fromkeys(fields, RULE_VALUE_UNAVAILABLE)
 
 
 def _library_season_count(series: Series) -> int:
